@@ -57,6 +57,97 @@ export function gitDirFromFile(text: string, dir: string): string {
 }
 
 /**
+ * A path with one separator style and its `.` and `..` steps folded, so two
+ * spellings of one place compare equal.
+ *
+ * @param path an absolute path
+ */
+export function foldPath(path: string): string {
+  const parts = path.replace(/\\/g, '/').split('/')
+  const out: string[] = []
+
+  for (const part of parts.slice(1)) {
+    if (part === '..') {
+      out.pop()
+    } else if (part && part !== '.') {
+      out.push(part)
+    }
+  }
+
+  return [parts[0] ?? '', ...out].join('/')
+}
+
+/**
+ * Whether two spellings name the same place: either separator, any case,
+ * `.` and `..` folded.
+ *
+ * @param a a path
+ * @param b another
+ */
+export function isSamePath(a: string, b: string): boolean {
+  return foldPath(a).toLowerCase() === foldPath(b).toLowerCase()
+}
+
+/**
+ * A path a git folder names back, resolved from that folder and folded.
+ * Empty when it is not a usable path.
+ *
+ * @param target the path as the file gives it
+ * @param gitDir the git folder, which a relative path starts from
+ */
+function pathBack(target: string, gitDir: string): string {
+  const path = target.trim()
+
+  if (!path || path.length > MAX_PATH || clean(path) !== path) {
+    return ''
+  }
+
+  return foldPath(/^([a-z]:)?[\\/]/i.test(path) ? path : `${gitDir}/${path}`)
+}
+
+/**
+ * The worktree `.git` file a git folder names back: git keeps its path in
+ * `<main>/.git/worktrees/<name>/gitdir`, absolute or relative to that folder.
+ * Empty when the text is not a usable path.
+ *
+ * @param text the `gitdir` file's text
+ * @param gitDir the folder holding it
+ */
+export function backReference(text: string, gitDir: string): string {
+  return pathBack(text.slice(0, MAX_PATH * 2).split(/\r?\n/)[0] ?? '', gitDir)
+}
+
+/**
+ * The working folder a git folder names back in its config: a submodule's
+ * git folder holds `worktree = <path>` under `[core]`, absolute or relative
+ * to the git folder, and so does any repository with `core.worktree` set.
+ * Empty when the config has none.
+ *
+ * @param config the config file's text
+ * @param gitDir the git folder holding it
+ */
+export function workTreeFromConfig(config: string, gitDir: string): string {
+  let isCore = false
+
+  for (const raw of config.split(/\r?\n/)) {
+    const line = raw.trim()
+
+    if (line.startsWith('[')) {
+      isCore = /^\[core\]$/i.test(line)
+    } else if (isCore) {
+      const match = /^worktree\s*=\s*(.+)$/i.exec(line)
+
+      if (match) {
+        // Git quotes a path that needs it.
+        return pathBack((match[1] ?? '').trim().replace(/^"(.*)"$/, '$1'), gitDir)
+      }
+    }
+  }
+
+  return ''
+}
+
+/**
  * The network share a path is on, as `//host/share` in lower case; empty for
  * a path on this machine. `\\host\share\x` and `//host/share/x` both count,
  * and so do the `\\?\` and `\\.\` device forms.

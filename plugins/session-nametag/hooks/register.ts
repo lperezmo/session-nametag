@@ -58,16 +58,19 @@ import {
   usedTokens,
 } from './tag'
 import {
+  backReference,
   branchFromHead,
   codenameFor,
   dayKey,
   gitDirFromFile,
   gitPath,
+  isSamePath,
   macHostName,
   originFromConfig,
   remoteSlug,
   shorten,
   sigilFor,
+  workTreeFromConfig,
 } from './extras'
 
 const COMMAND_NAME = 'nametag'
@@ -181,7 +184,11 @@ async function hostName($: EngineInterface): Promise<string> {
   return tidy(macHostName(plist))
 }
 
-/** A git repository as its files show it: its top folder and its git folder. */
+/**
+ * A git repository as its files show it: its top folder and its git folder.
+ * The git folder is empty when a `.git` file named one that does not name the
+ * folder back: the folder is still the project, but nothing is read from it.
+ */
 type Repo = { top: string; gitDir: string }
 
 /**
@@ -202,6 +209,66 @@ async function readText($: EngineInterface, path: string, length: number): Promi
 }
 
 /**
+ * Where a path lands with every link followed, or empty when it leads nowhere.
+ *
+ * @param $ the engine interface
+ * @param path the path
+ */
+async function landing($: EngineInterface, path: string): Promise<string> {
+  try {
+    return (await $.fs.stat(path, { resolve: true })).realPath ?? ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Whether two paths are one place: by their spelling, or else by where each
+ * lands once links are followed.
+ *
+ * @param $ the engine interface
+ * @param a a path
+ * @param b another
+ */
+async function isSamePlace($: EngineInterface, a: string, b: string): Promise<boolean> {
+  if (isSamePath(a, b)) {
+    return true
+  }
+
+  const landed = await landing($, a)
+
+  return landed !== '' && landed === (await landing($, b))
+}
+
+/**
+ * Whether the git folder a `.git` file names is this folder's own. Git
+ * records the way back: a worktree's git folder holds a `gitdir` file with
+ * the `.git` file's path, and a submodule's holds `core.worktree` in its
+ * config. A folder that only claims someone else's git folder has neither
+ * there and cannot write one, so it cannot put that repository's branch or
+ * remote into its name.
+ *
+ * A git folder made with `git init --separate-git-dir` records no way back,
+ * so it cannot be told from a forged claim and shows no branch either, until
+ * `core.worktree` is set in it.
+ *
+ * @param $ the engine interface
+ * @param gitDir the git folder the `.git` file named
+ * @param dir the folder holding the `.git` file
+ */
+async function claimsBack($: EngineInterface, gitDir: string, dir: string): Promise<boolean> {
+  const back = backReference(await readText($, gitDir + '/gitdir', SMALL_FILE), gitDir)
+
+  if (back && (await isSamePlace($, back, dir + '/.git'))) {
+    return true
+  }
+
+  const tree = workTreeFromConfig(await readText($, gitDir + '/config', CONFIG_FILE), gitDir)
+
+  return tree !== '' && (await isSamePlace($, tree, dir))
+}
+
+/**
  * The git repository holding a folder, found by walking up to the nearest
  * `.git`; null outside git. Reads files only: no git program runs.
  *
@@ -217,9 +284,16 @@ async function findRepo($: EngineInterface, folder: string): Promise<Repo | null
     if (await $.fs.exists(dotGit)) {
       // A folder in a plain clone; a file pointing elsewhere in a worktree.
       const text = await readText($, dotGit, SMALL_FILE)
-      const gitDir = text ? gitDirFromFile(text, dir) : dotGit
 
-      return gitDir ? { top: dir, gitDir } : null
+      if (!text) {
+        return { top: dir, gitDir: dotGit }
+      }
+
+      const gitDir = gitDirFromFile(text, dir)
+
+      // A `.git` file only claims a git folder. The branch and the remote are
+      // read from it once that folder names this one back.
+      return { top: dir, gitDir: gitDir && (await claimsBack($, gitDir, dir)) ? gitDir : '' }
     }
 
     const up = dir.replace(/[\\/][^\\/]*$/, '')
@@ -294,10 +368,10 @@ async function values(
   }
 
   const key = folderKey(project)
-  const branch = found && wants('branch') ? await readBranch($, found) : ''
+  const branch = found?.gitDir && wants('branch') ? await readBranch($, found) : ''
   let remote = ''
 
-  if (found && wants('remote')) {
+  if (found?.gitDir && wants('remote')) {
     // The engine's remote is for the shell's repository; trust it only when that is this one.
     const url = repo && folderKey(repo.root) === key && repo.remote ? repo.remote : await readOrigin($, found)
 

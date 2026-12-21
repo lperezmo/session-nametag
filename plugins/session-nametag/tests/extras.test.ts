@@ -1,6 +1,10 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 
 import {
+  backReference,
+  foldPath,
+  isSamePath,
+  workTreeFromConfig,
   branchFromHead,
   codenameFor,
   dayKey,
@@ -225,5 +229,31 @@ describe('hardening', () => {
     expect(parseArgs('save work ' + 'x'.repeat(400)).kind).toBe('error')
     expect(parseArgs('sigil ' + 'x'.repeat(40)).kind).toBe('error')
     expect(parseArgs('sigil 🦀')).toEqual({ kind: 'sigil', emoji: '🦀' })
+  })
+})
+
+describe('the way back from a git folder', () => {
+  test('a worktree is named in its gitdir file, absolute or relative', () => {
+    expect(backReference('/home/u/trees/y/.git\n', '/home/u/x/.git/worktrees/y')).toBe('/home/u/trees/y/.git')
+    expect(backReference('../../../../trees/y/.git\n', '/home/u/x/.git/worktrees/y')).toBe('/home/u/trees/y/.git')
+    expect(backReference('D:\\trees\\y\\.git\r\n', 'D:/x/.git/worktrees/y')).toBe('D:/trees/y/.git')
+    expect(backReference('', '/a')).toBe('')
+    expect(backReference(`/tmp/${String.fromCharCode(27)}[2J/.git`, '/a')).toBe('')
+  })
+
+  test('a submodule is named in core.worktree', () => {
+    const config = '[core]\n\tbare = false\n\tworktree = ../../../vendor/lib\n[remote "origin"]\n\turl = x\n'
+
+    expect(workTreeFromConfig(config, '/home/u/x/.git/modules/lib')).toBe('/home/u/x/vendor/lib')
+    expect(workTreeFromConfig('[core]\n\tworktree = "/home/u/my tree"\n', '/g')).toBe('/home/u/my tree')
+    expect(workTreeFromConfig('[core]\n\tbare = false\n', '/g')).toBe('')
+    // Only [core] counts.
+    expect(workTreeFromConfig('[other]\n\tworktree = /x\n', '/g')).toBe('')
+  })
+
+  test('two spellings of one place are the same path', () => {
+    expect(foldPath('/a/b/../c/./d/')).toBe('/a/c/d')
+    expect(isSamePath('D:\\Trees\\y\\.git', 'd:/trees/x/../y/.git')).toBe(true)
+    expect(isSamePath('/home/u/trees/y/.git', '/home/u/trees/z/.git')).toBe(false)
   })
 })

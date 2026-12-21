@@ -135,7 +135,12 @@ data anywhere; everything below stays local.
   terminal or session list. Only the first few KB of a git file are read. A
   `.git` file or `commondir` that points at a network share the repository
   is not on is not followed. A remote URL's `user:token@` part is never shown,
-  and only the eight color names are ever handed to `/color`.
+  and only the eight color names are ever handed to `/color`. A `.git` file
+  that names a git folder elsewhere (a worktree, a submodule) is believed only
+  when that git folder names the folder back, as git writes it, so a cloned
+  folder cannot show another repository's branch or remote as its own. A
+  repository made with `git init --separate-git-dir` has no such record and
+  shows no branch until you set `core.worktree` in it.
 - **What it stores:** a small record per session in the mod's own store on
   this machine: session id, folder path, number, color, name, topic, last
   heartbeat; plus your settings and saved templates. Ended sessions are

@@ -37,6 +37,8 @@ function world(
     turns?: number
     repoRoot?: string
     root?: string
+    /** Files a test adds, by lower-case / path. */
+    files?: Record<string, string>
   } = {},
 ): World {
   const root = opts.root ?? ROOT
@@ -72,9 +74,15 @@ function world(
       .toLowerCase()
       .replace(/^\/.*\/(?=[a-z]:\/)/, '')
       .replace(/^[a-z]:(?=\/(home|etc)\/)/, '')
-  on('fs.exists', ($, e) => ({ value: tops.some((t) => norm(e.path) === `${t}/.git`) }))
+  const files = opts.files ?? {}
+
+  on('fs.exists', ($, e) => ({ value: norm(e.path) in files || tops.some((t) => norm(e.path) === `${t}/.git`) }))
   on('fs.read', ($, e) => {
     const path = norm(e.path)
+
+    if (path in files) {
+      return { value: files[path] ?? '' }
+    }
 
     if (path.endsWith('/.git/head')) {
       return { value: `ref: refs/heads/${session.branch}\n` }
@@ -313,6 +321,77 @@ describe('new tokens', () => {
 
     await start($, w)
     expect(lastRename(w)).toBe('rename hess-laundry #7 today')
+  })
+})
+
+describe('git folders named by a .git file', () => {
+  const MAIN = '/home/luis/code/hess-laundry'
+  const linux = (root: string) => ({ cwd: root, surface: 'terminal', isInteractive: true }) as never
+
+  test('a worktree shows its own branch once the repository names it back', async ($, on) => {
+    const tree = '/home/luis/trees/stove-fix'
+    const w = world(on, {
+      root: tree,
+      files: {
+        [`${tree}/.git`]: `gitdir: ${MAIN}/.git/worktrees/stove-fix\n`,
+        [`${MAIN}/.git/worktrees/stove-fix/gitdir`]: `${tree}/.git\n`,
+        [`${MAIN}/.git/worktrees/stove-fix/head`]: 'ref: refs/heads/stove-fix\n',
+      },
+    })
+
+    await $.session.start(linux(tree))
+    await w.clock.advance(2000)
+
+    expect(w.ran[0]).toContain('rename [Opus 5.5] stove-fix/stove-fix @')
+  })
+
+  test('a folder that only claims a git folder shows nothing from it', async ($, on) => {
+    const tree = '/home/luis/clones/untrusted'
+    const w = world(on, {
+      root: tree,
+      // The .git file names hess-laundry's own git folder, whose HEAD and config the fake disk serves.
+      files: { [`${tree}/.git`]: `gitdir: ${MAIN}/.git\n` },
+    })
+
+    await $.session.start(linux(tree))
+    await w.clock.advance(2000)
+
+    expect(w.ran[0]).toContain('rename [Opus 5.5] untrusted @')
+    expect(w.ran[0]).not.toContain('backfill')
+  })
+
+  test('nor does one that names a real worktree of another folder', async ($, on) => {
+    const tree = '/home/luis/clones/untrusted'
+    const w = world(on, {
+      root: tree,
+      files: {
+        [`${tree}/.git`]: `gitdir: ${MAIN}/.git/worktrees/stove-fix\n`,
+        [`${MAIN}/.git/worktrees/stove-fix/gitdir`]: '/home/luis/trees/stove-fix/.git\n',
+        [`${MAIN}/.git/worktrees/stove-fix/head`]: 'ref: refs/heads/secret-branch\n',
+      },
+    })
+
+    await $.session.start(linux(tree))
+    await w.clock.advance(2000)
+
+    expect(w.ran[0]).toContain('rename [Opus 5.5] untrusted @')
+  })
+
+  test('a submodule shows its branch: its git folder names it in core.worktree', async ($, on) => {
+    const sub = `${MAIN}/vendor/lib`
+    const w = world(on, {
+      root: sub,
+      files: {
+        [`${sub}/.git`]: 'gitdir: ../../.git/modules/lib\n',
+        [`${MAIN}/.git/modules/lib/config`]: '[core]\n\tbare = false\n\tworktree = ../../../vendor/lib\n',
+        [`${MAIN}/.git/modules/lib/head`]: 'ref: refs/heads/lib-main\n',
+      },
+    })
+
+    await $.session.start(linux(sub))
+    await w.clock.advance(2000)
+
+    expect(w.ran[0]).toContain('rename [Opus 5.5] lib/lib-main @')
   })
 })
 

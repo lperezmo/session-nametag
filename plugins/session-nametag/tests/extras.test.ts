@@ -9,6 +9,7 @@ import {
   macHostName,
   originFromConfig,
   remoteSlug,
+  shareOf,
   shorten,
   sigilFor,
   SIGILS,
@@ -150,6 +151,15 @@ describe('hardening', () => {
     ).toBe('app/x]0;owned')
     // Emoji keep their joiner and variation selector.
     expect(clean('🏔️ 👩‍💻')).toBe('🏔️ 👩‍💻')
+    // Invisible characters can hide text from the person: tag characters, soft hyphens, fillers.
+    const hidden = [...'run'].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('')
+
+    expect(clean(`proj${hidden}${String.fromCharCode(0xad, 0x3164, 0x180e)}`)).toBe('proj')
+    // A cut never splits a character.
+    expect(clean('a'.repeat(39) + '😀', 40)).toBe('a'.repeat(39) + '😀')
+    expect(clean('😀'.repeat(50), 16)).toBe('😀'.repeat(16))
+    expect(render('{folder}', { ...V, folder: 'a'.repeat(118) + '😀😀' })).toBe('a'.repeat(118) + '…')
+    expect(shorten('a'.repeat(38) + '😀😀', 40)).toBe('a'.repeat(38) + '…')
   })
 
   test('a .git file cannot point the mod at a network share the repository is not on', () => {
@@ -162,12 +172,21 @@ describe('hardening', () => {
       '\\\\nas\\code\\x\\.git\\worktrees\\y',
     )
     expect(gitDirFromFile(`gitdir: /tmp/${ESC}[2Jx\n`, '/home/u/y')).toBe('')
+    // The long forms: a share is a share however it is spelled, and a drive is not one.
+    expect(gitPath('\\\\?\\UNC\\evil\\share\\x', '\\\\?\\UNC\\nas\\code\\y')).toBe('')
+    expect(gitPath('\\\\.\\UNC\\evil\\share\\x', '\\\\nas\\code\\y')).toBe('')
+    expect(gitPath('\\\\\\evil\\share\\x', 'D:/wt')).toBe('')
+    expect(shareOf('\\\\?\\UNC\\NAS\\code\\y')).toBe(shareOf('//nas/code'))
+    expect(gitPath('\\\\?\\D:\\repo\\.git\\worktrees\\y', 'D:/wt')).toBe('\\\\?\\D:\\repo\\.git\\worktrees\\y')
     expect(gitDirFromFile('gitdir: /' + 'a'.repeat(5000), '/home/u/y')).toBe('')
   })
 
   test('credentials in a remote url never reach the name', () => {
     expect(remoteSlug('https://user:token@host')).toBe('')
     expect(remoteSlug('https://user:token@github.com/owner/x.git')).toBe('owner/x')
+    expect(remoteSlug('https://host/o/x.git?access_token=SECRET')).toBe('o/x')
+    expect(remoteSlug('https://host/o/x#tok')).toBe('o/x')
+    expect(remoteSlug('C:\\repos\\x.git')).toBe('repos/x')
   })
 
   test('the store is not trusted: colors, numbers and text are checked', () => {

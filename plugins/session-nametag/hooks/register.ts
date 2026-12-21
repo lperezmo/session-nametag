@@ -36,6 +36,7 @@ import {
   HEARTBEAT_MS,
   isAlive,
   isColor,
+  isCount,
   isPreset,
   isWithin,
   LIVE_PREFIX,
@@ -442,7 +443,7 @@ async function claim(
 async function countToday($: EngineInterface): Promise<number> {
   const key = dayKey(await $.clock.now())
   const before = await $.store.get(key)
-  const count = (typeof before === 'number' ? before : 0) + 1
+  const count = (isCount(before) ? before : 0) + 1
 
   await $.store.set(key, count)
 
@@ -722,6 +723,17 @@ async function status($: EngineInterface): Promise<string> {
   return lines.join('\n')
 }
 
+/**
+ * An answer to /nametag. It is for the person alone: it names branches and
+ * folders, which a cloned repository can choose, so it goes in no request to
+ * the model.
+ *
+ * @param text what to show
+ */
+function say(text: string) {
+  return { text, isTextDisplayOnly: true as const }
+}
+
 export function register(on: On) {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
@@ -824,11 +836,11 @@ export function register(on: On) {
 
     switch (parsed.kind) {
       case 'show':
-        return { text: await status($) }
+        return say(await status($))
       case 'help':
-        return { text: USAGE }
+        return say(USAGE)
       case 'error':
-        return { text: parsed.text }
+        return say(parsed.text)
       case 'presets': {
         const { v } = await values($, me?.n ?? 1, undefined, true)
         const config = await readConfig($)
@@ -844,6 +856,7 @@ export function register(on: On) {
             : [`> ${'(yours)'.padEnd(width)} ${render(config.template, v)}   /nametag save <name> keeps it`]
 
         return {
+          isTextDisplayOnly: true,
           text: ['Presets for this session (> is in use; /nametag <name> picks one):', ...lines, ...custom].join('\n'),
         }
       }
@@ -855,13 +868,14 @@ export function register(on: On) {
         await $.store.set(CONFIG_KEY, { ...config, template })
         const title = await applyNow($)
 
-        return { text: `New sessions will be named like this one: ${title}` }
+        return say(`New sessions will be named like this one: ${title}`)
       }
       case 'named': {
         const config = await readConfig($)
 
         if (own(config.saved, parsed.name) === undefined) {
           return {
+            isTextDisplayOnly: true,
             text: `No preset or saved template called "${parsed.name}". /nametag presets lists them; /nametag help lists the options.`,
           }
         }
@@ -869,7 +883,7 @@ export function register(on: On) {
         await $.store.set(CONFIG_KEY, { ...config, template: parsed.name })
         const title = await applyNow($)
 
-        return { text: `Using "${parsed.name}": ${title}` }
+        return say(`Using "${parsed.name}": ${title}`)
       }
       case 'save': {
         const config = await readConfig($)
@@ -877,7 +891,7 @@ export function register(on: On) {
         const isNew = own(config.saved, parsed.name) === undefined
 
         if (isNew && Object.keys(config.saved).length >= MAX_SAVED) {
-          return { text: `You have ${MAX_SAVED} saved templates already; /nametag delete <name> makes room.` }
+          return say(`You have ${MAX_SAVED} saved templates already; /nametag delete <name> makes room.`)
         }
 
         await $.store.set(CONFIG_KEY, {
@@ -889,20 +903,21 @@ export function register(on: On) {
         if (parsed.template) {
           const title = await applyNow($)
 
-          return { text: `Saved "${parsed.name}" and using it: ${title}` }
+          return say(`Saved "${parsed.name}" and using it: ${title}`)
         }
 
         return {
+          isTextDisplayOnly: true,
           text: `${isNew ? 'Saved' : 'Updated'} "${parsed.name}": ${text}. /nametag ${parsed.name} brings it back.`,
         }
       }
       case 'topic': {
         if (!me) {
-          return { text: 'This session is not tagged. /nametag force tags it.' }
+          return say('This session is not tagged. /nametag force tags it.')
         }
 
         if (parsed.mode === 'show') {
-          return { text: me.topic ? `Topic: ${me.topic}` : 'No topic yet. /nametag topic <text> sets one.' }
+          return say(me.topic ? `Topic: ${me.topic}` : 'No topic yet. /nametag topic <text> sets one.')
         }
 
         me =
@@ -912,7 +927,7 @@ export function register(on: On) {
         await save($, me)
         await refresh($)
 
-        return { text: parsed.mode === 'set' ? `Topic: ${me.topic}` : 'No topic for this session.' }
+        return say(parsed.mode === 'set' ? `Topic: ${me.topic}` : 'No topic for this session.')
       }
       case 'sigil': {
         const config = await readConfig($)
@@ -928,13 +943,13 @@ export function register(on: On) {
         await $.store.set(CONFIG_KEY, { ...config, sigils })
         await refresh($)
 
-        return { text: `This folder's emoji: ${sigilFor(key, sigils)}` }
+        return say(`This folder's emoji: ${sigilFor(key, sigils)}`)
       }
       case 'delete': {
         const config = await readConfig($)
 
         if (own(config.saved, parsed.name) === undefined) {
-          return { text: `No saved template called "${parsed.name}".` }
+          return say(`No saved template called "${parsed.name}".`)
         }
 
         const saved = { ...config.saved }
@@ -947,12 +962,12 @@ export function register(on: On) {
 
         await $.store.set(CONFIG_KEY, { ...config, saved, template })
 
-        return { text: `Deleted "${parsed.name}".` }
+        return say(`Deleted "${parsed.name}".`)
       }
       case 'apply': {
         const title = await applyNow($, true)
 
-        return { text: `Tagged: ${title}` }
+        return say(`Tagged: ${title}`)
       }
       case 'color': {
         const config = await readConfig($)
@@ -968,6 +983,7 @@ export function register(on: On) {
           runSoon($, null, color)
 
           return {
+            isTextDisplayOnly: true,
             text: `Color: ${parsed.color}${color && color !== parsed.color ? ` (${color} for this session)` : ''}.`,
           }
         }
@@ -977,7 +993,7 @@ export function register(on: On) {
           await save($, me)
         }
 
-        return { text: `Color: ${parsed.color}. New sessions follow it.` }
+        return say(`Color: ${parsed.color}. New sessions follow it.`)
       }
       case 'power': {
         const config = await readConfig($)
@@ -990,12 +1006,13 @@ export function register(on: On) {
 
           await $.store.set(CONFIG_KEY, { ...config, offFolders })
 
-          return { text: `New sessions in this folder will ${parsed.isOn ? 'be tagged again' : 'be left alone'}.` }
+          return say(`New sessions in this folder will ${parsed.isOn ? 'be tagged again' : 'be left alone'}.`)
         }
 
         await $.store.set(CONFIG_KEY, { ...config, isOn: parsed.isOn })
 
         return {
+          isTextDisplayOnly: true,
           text: parsed.isOn
             ? 'New sessions will be tagged again.'
             : 'New sessions will be left alone. /nametag on turns it back on.',

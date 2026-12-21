@@ -46,49 +46,54 @@ export function isColor(word: unknown): word is ColorName {
 }
 
 /**
- * Whether a character never belongs in what is shown: the C0 and C1 controls
- * (an escape sequence would reach the terminal and the session list), the
- * bidi controls (they reorder what is shown) and the invisible marks. The
- * joiner and the variation selectors pass, since emoji are made of them.
- *
- * @param code the character's code unit
+ * Characters that never belong in a name: controls (an escape sequence would
+ * reach the terminal and the session list), format characters (the bidi
+ * controls reorder what is shown; the tag characters and the other invisible
+ * ones can hide text a person does not see), line separators and lone
+ * surrogates.
  */
-function isUnsafe(code: number): boolean {
-  return (
-    code <= 0x1f ||
-    (code >= 0x7f && code <= 0x9f) ||
-    code === 0x061c ||
-    code === 0x200b ||
-    code === 0x200e ||
-    code === 0x200f ||
-    (code >= 0x2028 && code <= 0x202e) ||
-    (code >= 0x2060 && code <= 0x2069) ||
-    code === 0xfeff
-  )
-}
+const UNSAFE_RE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u
+
+/** The zero width joiner is a format character too, but emoji are made of it. */
+const JOINER = 0x200d
+
+/** Line breaks and tabs, which become a space instead of vanishing. */
+const BREAKS = [0x09, 0x0a, 0x0d, 0x2028, 0x2029]
+
+/** Letters and marks that draw as nothing, so they can hide text as well. */
+const FILLERS = [0x034f, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x3164, 0xffa0]
 
 /**
- * Text that came from outside the mod (a branch, a folder's name, a host
- * name, the store) made safe to show: line breaks and tabs become spaces, control and bidi
- * characters are dropped, and it is cut to a length.
+ * Text that came from outside the mod (a branch, a folder, a host name, the
+ * store) made safe to show: line breaks and tabs become spaces, control, bidi
+ * and invisible characters are dropped, and it is cut to a length, never
+ * through the middle of a character.
  *
  * @param text the text
- * @param max the most characters to keep
+ * @param max the most characters (code points) to keep
  */
 export function clean(text: string, max = Infinity): string {
   let out = ''
+  let kept = 0
 
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i)
+  // By code point, so a character outside the basic plane is one step.
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0
+    const isBreak = BREAKS.includes(code)
 
-    if (code === 0x09 || code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029) {
-      out += ' '
-    } else if (!isUnsafe(code)) {
-      out += text.charAt(i)
+    if (!isBreak && code !== JOINER && (UNSAFE_RE.test(ch) || FILLERS.includes(code))) {
+      continue
     }
+
+    if (kept >= max) {
+      break
+    }
+
+    out += isBreak ? ' ' : ch
+    kept++
   }
 
-  return out.length > max ? out.slice(0, max) : out
+  return out
 }
 
 /**
@@ -445,7 +450,8 @@ export function render(template: string, v: TagValues): string {
   // of it may carry an escape sequence or a bidi control into the name.
   const title = clean(out).replace(/\s+/g, ' ').trim()
 
-  return title.length > MAX_TITLE ? `${title.slice(0, MAX_TITLE - 1).trimEnd()}…` : title
+  // Cleaned again after the cut, so half of a character is never left at the end.
+  return title.length > MAX_TITLE ? `${clean(title.slice(0, MAX_TITLE - 1)).trimEnd()}…` : title
 }
 
 /**
@@ -722,7 +728,7 @@ export function asLive(raw: unknown): LiveEntry | null {
  *
  * @param value what the store held
  */
-function isCount(value: unknown): value is number {
+export function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
 
@@ -1079,7 +1085,7 @@ export function parseArgs(args: string): Parsed {
 
     const emoji = clean(tail).trim()
 
-    if (!emoji || emoji.length > MAX_SIGIL) {
+    if (!emoji || [...emoji].length > MAX_SIGIL) {
       return { kind: 'error', text: `An emoji is at most ${MAX_SIGIL} characters, e.g. /nametag sigil 🦀` }
     }
 

@@ -21,7 +21,8 @@ export function shorten(text: string, max: number): string {
   const cut = t.slice(0, max - 1)
   const space = cut.lastIndexOf(' ')
 
-  return `${(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}…`
+  // Cleaned after the cut, so half of a character is never left at the end.
+  return `${clean(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}…`
 }
 
 /**
@@ -63,9 +64,25 @@ export function gitDirFromFile(text: string, dir: string): string {
  * @param path the path
  */
 export function shareOf(path: string): string {
-  const match = /^[\\/]{2}([^\\/]+)(?:[\\/]+([^\\/]+))?/.exec(path)
+  if (!/^[\\/]{2}/.test(path)) {
+    return ''
+  }
 
-  return match ? `//${match[1] ?? ''}/${match[2] ?? ''}`.toLowerCase() : ''
+  let parts = path.split(/[\\/]+/).filter(Boolean)
+
+  if (parts[0] === '?' || parts[0] === '.') {
+    const device = parts[1] ?? ''
+
+    // `\\?\D:\x` is a long path on this machine's own drive.
+    if (/^[a-z]:$/i.test(device)) {
+      return ''
+    }
+
+    // `\\?\UNC\host\share` is the share itself; any other device stands for itself.
+    parts = device.toLowerCase() === 'unc' ? parts.slice(2) : ['?', ...parts.slice(1)]
+  }
+
+  return `//${parts[0] ?? ''}/${parts[1] ?? ''}`.toLowerCase()
 }
 
 /**
@@ -149,11 +166,13 @@ export function macHostName(plist: string): string {
 export function remoteSlug(url: string): string {
   const path = url
     .trim()
-    .replace(/\/+$/, '')
+    // A query or fragment is no part of the name, and may hold a token.
+    .replace(/[?#].*$/, '')
+    .replace(/[\\/]+$/, '')
     .replace(/\.git$/, '')
     .replace(/^[a-z+]+:\/\/[^/]+\//i, '')
     .replace(/^[^@/]+@[^:]+:/, '')
-  const parts = path.split('/').filter(Boolean)
+  const parts = path.split(/[\\/]/).filter(Boolean)
   const slug = parts.length >= 2 ? parts.slice(-2).join('/') : (parts[0] ?? '')
 
   // A URL this did not take apart may still hold its `user:token@host`: show nothing.

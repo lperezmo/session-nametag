@@ -3,7 +3,7 @@
  * codename, sigil and today's count. Nothing here takes `$`.
  */
 
-import { hash } from './tag'
+import { clean, hash, MAX_PATH, own } from './tag'
 
 /**
  * Cuts text to a length on a word boundary, with an ellipsis when it was cut.
@@ -21,7 +21,8 @@ export function shorten(text: string, max: number): string {
   const cut = t.slice(0, max - 1)
   const space = cut.lastIndexOf(' ')
 
-  return `${(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}…`
+  // Cleaned after the cut, so half of a character is never left at the end.
+  return `${clean(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}…`
 }
 
 /**
@@ -50,14 +51,65 @@ export function branchFromHead(head: string): string {
  * @param dir the folder holding the `.git` file
  */
 export function gitDirFromFile(text: string, dir: string): string {
-  const match = /^gitdir:\s*(.+)$/m.exec(text)
-  const target = (match?.[1] ?? '').trim()
+  const match = /^gitdir:[ \t]*(.+)$/m.exec(text.slice(0, MAX_PATH * 2))
 
-  if (!target) {
+  return gitPath(match?.[1] ?? '', dir)
+}
+
+/**
+ * The network share a path is on, as `//host/share` in lower case; empty for
+ * a path on this machine. `\\host\share\x` and `//host/share/x` both count,
+ * and so do the `\\?\` and `\\.\` device forms.
+ *
+ * @param path the path
+ */
+export function shareOf(path: string): string {
+  if (!/^[\\/]{2}/.test(path)) {
     return ''
   }
 
-  return /^([a-z]:)?[\\/]/i.test(target) ? target : dir + '/' + target
+  let parts = path.split(/[\\/]+/).filter(Boolean)
+
+  if (parts[0] === '?' || parts[0] === '.') {
+    const device = parts[1] ?? ''
+
+    // `\\?\D:\x` is a long path on this machine's own drive.
+    if (/^[a-z]:$/i.test(device)) {
+      return ''
+    }
+
+    // `\\?\UNC\host\share` is the share itself; any other device stands for itself.
+    parts = device.toLowerCase() === 'unc' ? parts.slice(2) : ['?', ...parts.slice(1)]
+  }
+
+  return `//${parts[0] ?? ''}/${parts[1] ?? ''}`.toLowerCase()
+}
+
+/**
+ * A path a git file names (a `gitdir:` line, a `commondir` file), resolved
+ * against the folder it is relative to. Empty when it should not be followed:
+ * the repository's files are not the person's own words, so a path with a
+ * control character in it, one too long, or one on a network share the
+ * repository itself is not on is refused. Opening `\\host\share` makes Windows
+ * sign in to that host, which a cloned repository must not be able to ask for.
+ *
+ * @param target the path as the file gives it
+ * @param base the folder a relative path starts from
+ */
+export function gitPath(target: string, base: string): string {
+  const path = target.trim()
+
+  if (!path || path.length > MAX_PATH || clean(path) !== path) {
+    return ''
+  }
+
+  const share = shareOf(path)
+
+  if (share && share !== shareOf(base)) {
+    return ''
+  }
+
+  return /^([a-z]:)?[\\/]/i.test(path) ? path : base + '/' + path
 }
 
 /**
@@ -114,13 +166,17 @@ export function macHostName(plist: string): string {
 export function remoteSlug(url: string): string {
   const path = url
     .trim()
-    .replace(/\/+$/, '')
+    // A query or fragment is no part of the name, and may hold a token.
+    .replace(/[?#].*$/, '')
+    .replace(/[\\/]+$/, '')
     .replace(/\.git$/, '')
     .replace(/^[a-z+]+:\/\/[^/]+\//i, '')
     .replace(/^[^@/]+@[^:]+:/, '')
-  const parts = path.split('/').filter(Boolean)
+  const parts = path.split(/[\\/]/).filter(Boolean)
+  const slug = parts.length >= 2 ? parts.slice(-2).join('/') : (parts[0] ?? '')
 
-  return parts.length >= 2 ? parts.slice(-2).join('/') : (parts[0] ?? '')
+  // A URL this did not take apart may still hold its `user:token@host`: show nothing.
+  return /[@:]/.test(slug) ? '' : slug
 }
 
 const ADJECTIVES = [
@@ -293,7 +349,7 @@ export const SIGILS = [
  * @param chosen emoji the person set per folder key
  */
 export function sigilFor(folder: string, chosen: Readonly<Record<string, string>> = {}): string {
-  return chosen[folder] ?? SIGILS[hash('sigil:' + folder) % SIGILS.length] ?? '📦'
+  return own(chosen, folder) ?? SIGILS[hash('sigil:' + folder) % SIGILS.length] ?? '📦'
 }
 
 /**

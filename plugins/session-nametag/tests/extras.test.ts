@@ -5,14 +5,26 @@ import {
   codenameFor,
   dayKey,
   gitDirFromFile,
+  gitPath,
   macHostName,
   originFromConfig,
   remoteSlug,
+  shareOf,
   shorten,
   sigilFor,
   SIGILS,
 } from '../hooks/extras'
-import { render, usedTokens, type TagValues } from '../hooks/tag'
+import {
+  asConfig,
+  asLive,
+  asSeen,
+  clean,
+  parseArgs,
+  render,
+  resolveTemplate,
+  usedTokens,
+  type TagValues,
+} from '../hooks/tag'
 
 tier('user')
 
@@ -115,5 +127,103 @@ describe('rendering the new tokens', () => {
       'folder',
       'remote',
     ])
+  })
+})
+
+describe('hardening', () => {
+  const ESC = String.fromCharCode(27)
+  const RLO = String.fromCharCode(0x202e)
+  const V: TagValues = {
+    model: 'Opus 5.5',
+    folder: 'app',
+    dir: 'app',
+    branch: 'main',
+    n: 1,
+    host: 'box',
+    startedAt: 0,
+    updatedAt: 0,
+  }
+
+  test('a branch or folder cannot carry an escape sequence or a bidi control into the name', () => {
+    expect(clean(`a${ESC}[31mb${RLO}c\td`)).toBe('a[31mbc d')
+    expect(
+      render('{folder}{/branch}', { ...V, branch: `x${ESC}]0;owned${String.fromCharCode(7)}`, folder: `a${RLO}pp` }),
+    ).toBe('app/x]0;owned')
+    // Emoji keep their joiner and variation selector.
+    expect(clean('🏔️ 👩‍💻')).toBe('🏔️ 👩‍💻')
+    // Invisible characters can hide text from the person: tag characters, soft hyphens, fillers.
+    const hidden = [...'run'].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('')
+
+    expect(clean(`proj${hidden}${String.fromCharCode(0xad, 0x3164, 0x180e)}`)).toBe('proj')
+    // A cut never splits a character.
+    expect(clean('a'.repeat(39) + '😀', 40)).toBe('a'.repeat(39) + '😀')
+    expect(clean('😀'.repeat(50), 16)).toBe('😀'.repeat(16))
+    expect(render('{folder}', { ...V, folder: 'a'.repeat(118) + '😀😀' })).toBe('a'.repeat(118) + '…')
+    expect(shorten('a'.repeat(38) + '😀😀', 40)).toBe('a'.repeat(38) + '…')
+  })
+
+  test('a .git file cannot point the mod at a network share the repository is not on', () => {
+    expect(gitDirFromFile('gitdir: \\\\evil\\share\\x\n', 'D:/Python/y')).toBe('')
+    expect(gitDirFromFile('gitdir: //evil/share/x\n', '/home/u/y')).toBe('')
+    expect(gitDirFromFile('gitdir: \\\\?\\UNC\\evil\\share\n', 'D:/Python/y')).toBe('')
+    expect(gitPath('\\\\evil\\share', 'D:/x/.git/worktrees/y')).toBe('')
+    // A repository that lives on a share may name its own share.
+    expect(gitDirFromFile('gitdir: \\\\nas\\code\\x\\.git\\worktrees\\y\n', '\\\\NAS\\code\\y')).toBe(
+      '\\\\nas\\code\\x\\.git\\worktrees\\y',
+    )
+    expect(gitDirFromFile(`gitdir: /tmp/${ESC}[2Jx\n`, '/home/u/y')).toBe('')
+    // The long forms: a share is a share however it is spelled, and a drive is not one.
+    expect(gitPath('\\\\?\\UNC\\evil\\share\\x', '\\\\?\\UNC\\nas\\code\\y')).toBe('')
+    expect(gitPath('\\\\.\\UNC\\evil\\share\\x', '\\\\nas\\code\\y')).toBe('')
+    expect(gitPath('\\\\\\evil\\share\\x', 'D:/wt')).toBe('')
+    expect(shareOf('\\\\?\\UNC\\NAS\\code\\y')).toBe(shareOf('//nas/code'))
+    expect(gitPath('\\\\?\\D:\\repo\\.git\\worktrees\\y', 'D:/wt')).toBe('\\\\?\\D:\\repo\\.git\\worktrees\\y')
+    expect(gitDirFromFile('gitdir: /' + 'a'.repeat(5000), '/home/u/y')).toBe('')
+  })
+
+  test('credentials in a remote url never reach the name', () => {
+    expect(remoteSlug('https://user:token@host')).toBe('')
+    expect(remoteSlug('https://user:token@github.com/owner/x.git')).toBe('owner/x')
+    expect(remoteSlug('https://host/o/x.git?access_token=SECRET')).toBe('o/x')
+    expect(remoteSlug('https://host/o/x#tok')).toBe('o/x')
+    expect(remoteSlug('C:\\repos\\x.git')).toBe('repos/x')
+  })
+
+  test('the store is not trusted: colors, numbers and text are checked', () => {
+    const live = asLive({
+      id: 'a',
+      key: '/x',
+      n: 2,
+      at: 1,
+      color: 'red; rm',
+      title: `t${ESC}[0m`,
+      topic: 'x'.repeat(99),
+    })
+
+    expect(live?.color).toBeNull()
+    expect(live?.title).toBe('t[0m')
+    expect(live?.topic?.length).toBe(40)
+    expect(asLive({ id: 'a', key: '/x', n: 1.5, at: 1 })).toBeNull()
+    expect(asLive({ id: 'a', key: '/x', n: 0, at: 1 })).toBeNull()
+    expect(asLive({ id: 'a', key: '/x', n: 1, at: Infinity })).toBeNull()
+    expect(asSeen({ id: 'a', at: 1, n: -3, color: 'teal', today: Infinity })).toMatchObject({ n: 1, color: null })
+    expect(asSeen({ id: 'a', at: 1, color: 'pink' })?.color).toBe('pink')
+    expect(asConfig({ color: 'mauve' }).color).toBe('auto')
+    expect(asConfig({ color: 'off' }).color).toBe('off')
+    expect(asConfig({ template: '{folder}'.repeat(100) }).template).toBe('full')
+    expect(asConfig({ sigils: { '/x': `🦀${ESC}` } }).sigils).toEqual({ '/x': '🦀' })
+  })
+
+  test('a name every object inherits is not a saved template', () => {
+    expect(resolveTemplate('constructor', {})).toBe('constructor')
+    expect(sigilFor('constructor', {})).toBe(sigilFor('constructor'))
+    expect(SIGILS).toContain(sigilFor('constructor', {}))
+  })
+
+  test('templates and emoji have a length', () => {
+    expect(parseArgs('template ' + '{folder}'.repeat(100)).kind).toBe('error')
+    expect(parseArgs('save work ' + 'x'.repeat(400)).kind).toBe('error')
+    expect(parseArgs('sigil ' + 'x'.repeat(40)).kind).toBe('error')
+    expect(parseArgs('sigil 🦀')).toEqual({ kind: 'sigil', emoji: '🦀' })
   })
 })

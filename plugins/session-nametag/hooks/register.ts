@@ -30,16 +30,20 @@ import {
   asSeen,
   assign,
   baseName,
+  clean,
   CONFIG_KEY,
   folderKey,
   HEARTBEAT_MS,
   isAlive,
+  isColor,
+  isCount,
   isPreset,
   isWithin,
   LIVE_PREFIX,
   MAX_SAVED,
   modelLabel,
   mustYield,
+  own,
   parseArgs,
   PRESET_ORDER,
   render,
@@ -58,6 +62,7 @@ import {
   codenameFor,
   dayKey,
   gitDirFromFile,
+  gitPath,
   macHostName,
   originFromConfig,
   remoteSlug,
@@ -74,6 +79,18 @@ const RUN_RETRY_MS = 500
 
 /** `$.command.run` inside a hook that holds a turn or command is refused, so it waits a beat. */
 const DEFER_MS = 300
+
+/**
+ * The most of a file that is read. The files the mod reads are a line or two
+ * (HEAD, a `.git` file, the host name) or small (a git config, the macOS
+ * preferences); a huge or endless one in a folder someone else made must not
+ * be pulled into memory on every turn.
+ */
+const SMALL_FILE = 4096
+const CONFIG_FILE = 512 * 1024
+
+/** Longest machine name shown. */
+const MAX_HOST = 64
 
 /** This session's live entry; null when the mod is not tagging it. */
 let me: LiveEntry | null = null
@@ -144,38 +161,39 @@ async function others($: EngineInterface, selfId: string): Promise<LiveEntry[]> 
 async function hostName($: EngineInterface): Promise<string> {
   const fromEnv = (await $.env.get('COMPUTERNAME')) ?? (await $.env.get('HOSTNAME'))
 
-  if (fromEnv) {
-    return fromEnv.trim()
+  // The environment can come from a project's settings, so the name is cleaned and cut like any other.
+  const tidy = (name: string) => clean(name, MAX_HOST).trim()
+
+  if (fromEnv && tidy(fromEnv)) {
+    return tidy(fromEnv)
   }
 
-  try {
-    const text = await $.fs.read('/etc/hostname', { as: 'text' })
+  // Linux; missing or unreadable elsewhere.
+  const fromFile = tidy(await readText($, '/etc/hostname', SMALL_FILE))
 
-    if (typeof text === 'string' && text.trim()) {
-      return text.trim()
-    }
-  } catch {
-    // Not Linux, or not readable.
+  if (fromFile) {
+    return fromFile
   }
 
   // macOS keeps the name in the system configuration file.
-  const plist = await readText($, '/Library/Preferences/SystemConfiguration/preferences.plist')
+  const plist = await readText($, '/Library/Preferences/SystemConfiguration/preferences.plist', CONFIG_FILE)
 
-  return macHostName(plist)
+  return tidy(macHostName(plist))
 }
 
 /** A git repository as its files show it: its top folder and its git folder. */
 type Repo = { top: string; gitDir: string }
 
 /**
- * A file's text, or empty when it is missing or not a file.
+ * The start of a file's text, or empty when it is missing or not a file.
  *
  * @param $ the engine interface
  * @param path the file
+ * @param length the most bytes to read
  */
-async function readText($: EngineInterface, path: string): Promise<string> {
+async function readText($: EngineInterface, path: string, length: number): Promise<string> {
   try {
-    const text = await $.fs.read(path, { as: 'text' })
+    const text = await $.fs.read(path, { as: 'text', length })
 
     return typeof text === 'string' ? text : ''
   } catch {
@@ -198,7 +216,7 @@ async function findRepo($: EngineInterface, folder: string): Promise<Repo | null
 
     if (await $.fs.exists(dotGit)) {
       // A folder in a plain clone; a file pointing elsewhere in a worktree.
-      const text = await readText($, dotGit)
+      const text = await readText($, dotGit, SMALL_FILE)
       const gitDir = text ? gitDirFromFile(text, dir) : dotGit
 
       return gitDir ? { top: dir, gitDir } : null
@@ -223,7 +241,7 @@ async function findRepo($: EngineInterface, folder: string): Promise<Repo | null
  * @param repo the repository
  */
 async function readBranch($: EngineInterface, repo: Repo): Promise<string> {
-  return branchFromHead(await readText($, repo.gitDir + '/HEAD'))
+  return branchFromHead(await readText($, repo.gitDir + '/HEAD', SMALL_FILE))
 }
 
 /**
@@ -234,10 +252,11 @@ async function readBranch($: EngineInterface, repo: Repo): Promise<string> {
  * @param repo the repository
  */
 async function readOrigin($: EngineInterface, repo: Repo): Promise<string> {
-  const common = (await readText($, repo.gitDir + '/commondir')).trim()
-  const shared = !common ? repo.gitDir : /^([a-z]:)?[\\/]/i.test(common) ? common : repo.gitDir + '/' + common
+  const common = (await readText($, repo.gitDir + '/commondir', SMALL_FILE)).trim()
+  // A commondir that should not be followed leaves the remote out.
+  const shared = common ? gitPath(common, repo.gitDir) : repo.gitDir
 
-  return originFromConfig(await readText($, shared + '/config'))
+  return shared ? originFromConfig(await readText($, shared + '/config', CONFIG_FILE)) : ''
 }
 
 /**
@@ -335,6 +354,11 @@ function runSoon(
   delayMs = DEFER_MS,
   tries = RUN_RETRIES,
 ) {
+  // Only one of the eight colors is ever handed to /color, whatever the store held.
+  if (color && !isColor(color)) {
+    color = null
+  }
+
   if (!title && !color) {
     return
   }
@@ -419,7 +443,7 @@ async function claim(
 async function countToday($: EngineInterface): Promise<number> {
   const key = dayKey(await $.clock.now())
   const before = await $.store.get(key)
-  const count = (typeof before === 'number' ? before : 0) + 1
+  const count = (isCount(before) ? before : 0) + 1
 
   await $.store.set(key, count)
 
@@ -678,8 +702,8 @@ async function status($: EngineInterface): Promise<string> {
   const live = await others($, id)
   const template = isPreset(config.template)
     ? `preset "${config.template}"`
-    : config.saved[config.template] !== undefined
-      ? `saved "${config.template}" (${config.saved[config.template] ?? ''})`
+    : own(config.saved, config.template) !== undefined
+      ? `saved "${config.template}" (${own(config.saved, config.template) ?? ''})`
       : `template ${config.template}`
   const lines = [
     me
@@ -692,11 +716,22 @@ async function status($: EngineInterface): Promise<string> {
     lines.push('Other live sessions:')
 
     for (const o of live) {
-      lines.push(`  ${o.title ?? baseName(o.key)}${o.color ? ` (${o.color})` : ''}`)
+      lines.push(`  ${o.title ?? clean(baseName(o.key), 80)}${o.color ? ` (${o.color})` : ''}`)
     }
   }
 
   return lines.join('\n')
+}
+
+/**
+ * An answer to /nametag. It is for the person alone: it names branches and
+ * folders, which a cloned repository can choose, so it goes in no request to
+ * the model.
+ *
+ * @param text what to show
+ */
+function say(text: string) {
+  return { text, isTextDisplayOnly: true as const }
 }
 
 export function register(on: On) {
@@ -801,11 +836,11 @@ export function register(on: On) {
 
     switch (parsed.kind) {
       case 'show':
-        return { text: await status($) }
+        return say(await status($))
       case 'help':
-        return { text: USAGE }
+        return say(USAGE)
       case 'error':
-        return { text: parsed.text }
+        return say(parsed.text)
       case 'presets': {
         const { v } = await values($, me?.n ?? 1, undefined, true)
         const config = await readConfig($)
@@ -816,11 +851,12 @@ export function register(on: On) {
             `${name === config.template ? '>' : ' '} ${name.padEnd(width)} ${render(resolveTemplate(name, config.saved), v)}`,
         )
         const custom =
-          isPreset(config.template) || config.saved[config.template] !== undefined
+          isPreset(config.template) || own(config.saved, config.template) !== undefined
             ? []
             : [`> ${'(yours)'.padEnd(width)} ${render(config.template, v)}   /nametag save <name> keeps it`]
 
         return {
+          isTextDisplayOnly: true,
           text: ['Presets for this session (> is in use; /nametag <name> picks one):', ...lines, ...custom].join('\n'),
         }
       }
@@ -832,13 +868,14 @@ export function register(on: On) {
         await $.store.set(CONFIG_KEY, { ...config, template })
         const title = await applyNow($)
 
-        return { text: `New sessions will be named like this one: ${title}` }
+        return say(`New sessions will be named like this one: ${title}`)
       }
       case 'named': {
         const config = await readConfig($)
 
-        if (config.saved[parsed.name] === undefined) {
+        if (own(config.saved, parsed.name) === undefined) {
           return {
+            isTextDisplayOnly: true,
             text: `No preset or saved template called "${parsed.name}". /nametag presets lists them; /nametag help lists the options.`,
           }
         }
@@ -846,15 +883,15 @@ export function register(on: On) {
         await $.store.set(CONFIG_KEY, { ...config, template: parsed.name })
         const title = await applyNow($)
 
-        return { text: `Using "${parsed.name}": ${title}` }
+        return say(`Using "${parsed.name}": ${title}`)
       }
       case 'save': {
         const config = await readConfig($)
         const text = parsed.template ?? resolveTemplate(config.template, config.saved)
-        const isNew = config.saved[parsed.name] === undefined
+        const isNew = own(config.saved, parsed.name) === undefined
 
         if (isNew && Object.keys(config.saved).length >= MAX_SAVED) {
-          return { text: `You have ${MAX_SAVED} saved templates already; /nametag delete <name> makes room.` }
+          return say(`You have ${MAX_SAVED} saved templates already; /nametag delete <name> makes room.`)
         }
 
         await $.store.set(CONFIG_KEY, {
@@ -866,20 +903,21 @@ export function register(on: On) {
         if (parsed.template) {
           const title = await applyNow($)
 
-          return { text: `Saved "${parsed.name}" and using it: ${title}` }
+          return say(`Saved "${parsed.name}" and using it: ${title}`)
         }
 
         return {
+          isTextDisplayOnly: true,
           text: `${isNew ? 'Saved' : 'Updated'} "${parsed.name}": ${text}. /nametag ${parsed.name} brings it back.`,
         }
       }
       case 'topic': {
         if (!me) {
-          return { text: 'This session is not tagged. /nametag force tags it.' }
+          return say('This session is not tagged. /nametag force tags it.')
         }
 
         if (parsed.mode === 'show') {
-          return { text: me.topic ? `Topic: ${me.topic}` : 'No topic yet. /nametag topic <text> sets one.' }
+          return say(me.topic ? `Topic: ${me.topic}` : 'No topic yet. /nametag topic <text> sets one.')
         }
 
         me =
@@ -889,7 +927,7 @@ export function register(on: On) {
         await save($, me)
         await refresh($)
 
-        return { text: parsed.mode === 'set' ? `Topic: ${me.topic}` : 'No topic for this session.' }
+        return say(parsed.mode === 'set' ? `Topic: ${me.topic}` : 'No topic for this session.')
       }
       case 'sigil': {
         const config = await readConfig($)
@@ -905,17 +943,17 @@ export function register(on: On) {
         await $.store.set(CONFIG_KEY, { ...config, sigils })
         await refresh($)
 
-        return { text: `This folder's emoji: ${sigilFor(key, sigils)}` }
+        return say(`This folder's emoji: ${sigilFor(key, sigils)}`)
       }
       case 'delete': {
         const config = await readConfig($)
 
-        if (config.saved[parsed.name] === undefined) {
-          return { text: `No saved template called "${parsed.name}".` }
+        if (own(config.saved, parsed.name) === undefined) {
+          return say(`No saved template called "${parsed.name}".`)
         }
 
         const saved = { ...config.saved }
-        const text = saved[parsed.name] ?? ''
+        const text = own(saved, parsed.name) ?? ''
 
         delete saved[parsed.name]
 
@@ -924,12 +962,12 @@ export function register(on: On) {
 
         await $.store.set(CONFIG_KEY, { ...config, saved, template })
 
-        return { text: `Deleted "${parsed.name}".` }
+        return say(`Deleted "${parsed.name}".`)
       }
       case 'apply': {
         const title = await applyNow($, true)
 
-        return { text: `Tagged: ${title}` }
+        return say(`Tagged: ${title}`)
       }
       case 'color': {
         const config = await readConfig($)
@@ -945,6 +983,7 @@ export function register(on: On) {
           runSoon($, null, color)
 
           return {
+            isTextDisplayOnly: true,
             text: `Color: ${parsed.color}${color && color !== parsed.color ? ` (${color} for this session)` : ''}.`,
           }
         }
@@ -954,7 +993,7 @@ export function register(on: On) {
           await save($, me)
         }
 
-        return { text: `Color: ${parsed.color}. New sessions follow it.` }
+        return say(`Color: ${parsed.color}. New sessions follow it.`)
       }
       case 'power': {
         const config = await readConfig($)
@@ -967,12 +1006,13 @@ export function register(on: On) {
 
           await $.store.set(CONFIG_KEY, { ...config, offFolders })
 
-          return { text: `New sessions in this folder will ${parsed.isOn ? 'be tagged again' : 'be left alone'}.` }
+          return say(`New sessions in this folder will ${parsed.isOn ? 'be tagged again' : 'be left alone'}.`)
         }
 
         await $.store.set(CONFIG_KEY, { ...config, isOn: parsed.isOn })
 
         return {
+          isTextDisplayOnly: true,
           text: parsed.isOn
             ? 'New sessions will be tagged again.'
             : 'New sessions will be left alone. /nametag on turns it back on.',

@@ -129,6 +129,13 @@ data anywhere; everything below stays local.
   `! cd` you type; `command.run` handles
   `/nametag`, notices a manual `/rename` or `/color` and refreshes after
   `/model`; `session.end` keeps the name across `/clear` and `/relaunch`.
+- **What it does with a folder it does not trust:** a branch, folder, host
+  or remote name is stripped of control and bidi characters before it goes
+  into a name, so a cloned repository cannot put an escape sequence in your
+  terminal or session list. Only the first few KB of a git file are read. A
+  `.git` file or `commondir` that points at a network share the repository
+  is not on is not followed. A remote URL's `user:token@` part is never shown,
+  and only the eight color names are ever handed to `/color`.
 - **What it stores:** a small record per session in the mod's own store on
   this machine: session id, folder path, number, color, name, topic, last
   heartbeat; plus your settings and saved templates. Ended sessions are

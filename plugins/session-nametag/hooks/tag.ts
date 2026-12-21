@@ -36,8 +36,84 @@ export function isPreset(name: string): name is PresetName {
 
 export const DEFAULT_PRESET = 'full'
 
+/**
+ * Whether a word is one of the eight colors. Only these ever reach /color.
+ *
+ * @param word a word the person typed or the store holds
+ */
+export function isColor(word: unknown): word is ColorName {
+  return typeof word === 'string' && (COLORS as readonly string[]).includes(word)
+}
+
+/**
+ * Whether a character never belongs in what is shown: the C0 and C1 controls
+ * (an escape sequence would reach the terminal and the session list), the
+ * bidi controls (they reorder what is shown) and the invisible marks. The
+ * joiner and the variation selectors pass, since emoji are made of them.
+ *
+ * @param code the character's code unit
+ */
+function isUnsafe(code: number): boolean {
+  return (
+    code <= 0x1f ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x061c ||
+    code === 0x200b ||
+    code === 0x200e ||
+    code === 0x200f ||
+    (code >= 0x2028 && code <= 0x202e) ||
+    (code >= 0x2060 && code <= 0x2069) ||
+    code === 0xfeff
+  )
+}
+
+/**
+ * Text that came from outside the mod (a branch, a folder's name, a host
+ * name, the store) made safe to show: line breaks and tabs become spaces, control and bidi
+ * characters are dropped, and it is cut to a length.
+ *
+ * @param text the text
+ * @param max the most characters to keep
+ */
+export function clean(text: string, max = Infinity): string {
+  let out = ''
+
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+
+    if (code === 0x09 || code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029) {
+      out += ' '
+    } else if (!isUnsafe(code)) {
+      out += text.charAt(i)
+    }
+  }
+
+  return out.length > max ? out.slice(0, max) : out
+}
+
+/**
+ * A map's own entry, or undefined: a name such as `constructor` must not find
+ * what every object inherits.
+ *
+ * @param map the map
+ * @param key the key
+ */
+export function own<T>(map: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined
+}
+
 /** Longest title the mod sets; the session list truncates long ones anyway. */
 export const MAX_TITLE = 120
+
+/** Longest template the mod keeps; a title is cut at MAX_TITLE anyway. */
+export const MAX_TEMPLATE = 300
+
+/** Longest topic, codename and folder emoji the mod keeps. */
+export const MAX_TOPIC = 40
+export const MAX_SIGIL = 16
+
+/** Longest path the mod keeps or follows. */
+export const MAX_PATH = 4096
 
 /** A live entry older than this is a session that died without saying so. */
 export const STALE_MS = 3 * 60_000
@@ -365,7 +441,9 @@ export function render(template: string, v: TagValues): string {
     return isEmpty ? '' : filled
   })
 
-  const title = out.replace(/\s+/g, ' ').trim()
+  // The values come from git files, folder names and the environment: none
+  // of it may carry an escape sequence or a bidi control into the name.
+  const title = clean(out).replace(/\s+/g, ' ').trim()
 
   return title.length > MAX_TITLE ? `${title.slice(0, MAX_TITLE - 1).trimEnd()}…` : title
 }
@@ -382,7 +460,7 @@ export function resolveTemplate(template: string, saved: Readonly<Record<string,
     return PRESETS[template]
   }
 
-  return Object.prototype.hasOwnProperty.call(saved, template) ? (saved[template] ?? template) : template
+  return own(saved, template) ?? template
 }
 
 /** Words a saved template may not be called: the presets and the options. */
@@ -562,10 +640,15 @@ export function asConfig(raw: unknown): Config {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Partial<Config>
 
   return {
-    template: typeof o.template === 'string' && o.template.trim() ? o.template : DEFAULT_CONFIG.template,
-    color: typeof o.color === 'string' ? o.color : DEFAULT_CONFIG.color,
+    template:
+      typeof o.template === 'string' && o.template.trim() && o.template.length <= MAX_TEMPLATE
+        ? o.template
+        : DEFAULT_CONFIG.template,
+    color: o.color === 'off' || isColor(o.color) ? o.color : DEFAULT_CONFIG.color,
     isOn: typeof o.isOn === 'boolean' ? o.isOn : DEFAULT_CONFIG.isOn,
-    offFolders: Array.isArray(o.offFolders) ? o.offFolders.filter((x): x is string => typeof x === 'string') : [],
+    offFolders: Array.isArray(o.offFolders)
+      ? o.offFolders.filter((x): x is string => typeof x === 'string' && x.length <= MAX_PATH)
+      : [],
     saved: asSaved(o.saved),
     sigils: asStrings(o.sigils),
   }
@@ -581,8 +664,10 @@ function asStrings(raw: unknown): Record<string, string> {
 
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (typeof v === 'string' && v.trim()) {
-        out[k] = v
+      const text = typeof v === 'string' ? clean(v, MAX_SIGIL).trim() : ''
+
+      if (text && k !== '__proto__' && k.length <= MAX_PATH) {
+        out[k] = text
       }
     }
   }
@@ -595,7 +680,9 @@ function asSaved(raw: unknown): Record<string, string> {
 
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     for (const [name, text] of Object.entries(raw as Record<string, unknown>)) {
-      if (typeof text === 'string' && text.trim() && badName(name) === null) {
+      const isRoom = Object.keys(out).length < MAX_SAVED
+
+      if (typeof text === 'string' && text.trim() && text.length <= MAX_TEMPLATE && badName(name) === null && isRoom) {
         out[name] = text
       }
     }
@@ -616,24 +703,56 @@ export function asLive(raw: unknown): LiveEntry | null {
 
   const o = raw as Partial<LiveEntry>
 
-  if (typeof o.id !== 'string' || typeof o.key !== 'string' || typeof o.n !== 'number' || typeof o.at !== 'number') {
+  if (
+    typeof o.id !== 'string' ||
+    typeof o.key !== 'string' ||
+    o.key.length > MAX_PATH ||
+    !isCount(o.n) ||
+    o.n < 1 ||
+    !isMoment(o.at)
+  ) {
     return null
   }
 
+  return { id: o.id, key: o.key, n: o.n, at: o.at, ...asShared(o) }
+}
+
+/**
+ * Whether a stored value is a whole number that can count sessions.
+ *
+ * @param value what the store held
+ */
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/**
+ * Whether a stored value is a moment in epoch milliseconds.
+ *
+ * @param value what the store held
+ */
+function isMoment(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+/**
+ * The fields a live entry and a remembered one share, each kept only when it
+ * is what it should be: a color is one of the eight, and text that ends up in
+ * a name or on screen is cleaned and cut.
+ *
+ * @param o what the store held
+ */
+function asShared(o: Partial<LiveEntry>) {
   return {
-    id: o.id,
-    key: o.key,
-    n: o.n,
-    at: o.at,
-    color: typeof o.color === 'string' ? o.color : null,
-    title: typeof o.title === 'string' ? o.title : null,
+    color: isColor(o.color) ? o.color : null,
+    title: typeof o.title === 'string' ? clean(o.title, MAX_TITLE) : null,
     isManual: o.isManual === true,
-    ...(typeof o.updatedAt === 'number' ? { updatedAt: o.updatedAt } : {}),
-    ...(typeof o.root === 'string' ? { root: o.root } : {}),
-    ...(typeof o.topic === 'string' ? { topic: o.topic } : {}),
+    ...(isMoment(o.updatedAt) ? { updatedAt: o.updatedAt } : {}),
+    ...(typeof o.root === 'string' && o.root.length <= MAX_PATH ? { root: o.root } : {}),
+    ...(typeof o.topic === 'string' ? { topic: clean(o.topic, MAX_TOPIC) } : {}),
     ...(o.isTopicSet === true ? { isTopicSet: true } : {}),
-    ...(typeof o.codename === 'string' ? { codename: o.codename } : {}),
-    ...(typeof o.today === 'number' ? { today: o.today } : {}),
+    ...(typeof o.codename === 'string' ? { codename: clean(o.codename, MAX_TOPIC) } : {}),
+    ...(isCount(o.today) ? { today: o.today } : {}),
   }
 }
 
@@ -649,24 +768,11 @@ export function asSeen(raw: unknown): SeenEntry | null {
 
   const o = raw as Partial<SeenEntry>
 
-  if (typeof o.id !== 'string' || typeof o.at !== 'number') {
+  if (typeof o.id !== 'string' || !isMoment(o.at)) {
     return null
   }
 
-  return {
-    id: o.id,
-    n: typeof o.n === 'number' ? o.n : 1,
-    at: o.at,
-    color: typeof o.color === 'string' ? o.color : null,
-    title: typeof o.title === 'string' ? o.title : null,
-    isManual: o.isManual === true,
-    ...(typeof o.updatedAt === 'number' ? { updatedAt: o.updatedAt } : {}),
-    ...(typeof o.root === 'string' ? { root: o.root } : {}),
-    ...(typeof o.topic === 'string' ? { topic: o.topic } : {}),
-    ...(o.isTopicSet === true ? { isTopicSet: true } : {}),
-    ...(typeof o.codename === 'string' ? { codename: o.codename } : {}),
-    ...(typeof o.today === 'number' ? { today: o.today } : {}),
-  }
+  return { id: o.id, n: isCount(o.n) && o.n >= 1 ? o.n : 1, at: o.at, ...asShared(o) }
 }
 
 /**
@@ -697,7 +803,7 @@ export function assign(
   const color =
     colorChoice === 'off'
       ? null
-      : (COLORS as readonly string[]).includes(colorChoice)
+      : isColor(colorChoice)
         ? colorChoice
         : pickColor(
             key,
@@ -863,6 +969,8 @@ export function suggest(
   return []
 }
 
+const TOO_LONG = `A template is at most ${MAX_TEMPLATE} characters.`
+
 /**
  * Reads what followed `/nametag`.
  *
@@ -895,6 +1003,10 @@ export function parseArgs(args: string): Parsed {
   }
 
   if (word === 'template') {
+    if (tail.length > MAX_TEMPLATE) {
+      return { kind: 'error', text: TOO_LONG }
+    }
+
     return tail
       ? { kind: 'template', template: tail }
       : { kind: 'error', text: 'Give the template after the word, e.g. /nametag template {folder}{/branch}{ #n}' }
@@ -939,6 +1051,10 @@ export function parseArgs(args: string): Parsed {
 
     const template = tail.slice(rest[0]?.length ?? 0).trim()
 
+    if (template.length > MAX_TEMPLATE) {
+      return { kind: 'error', text: TOO_LONG }
+    }
+
     return { kind: 'save', name, template: template || null }
   }
 
@@ -961,7 +1077,13 @@ export function parseArgs(args: string): Parsed {
       return { kind: 'error', text: 'Give an emoji, e.g. /nametag sigil 🦀, or auto' }
     }
 
-    return { kind: 'sigil', emoji: tail.toLowerCase() === 'auto' ? null : tail }
+    const emoji = clean(tail).trim()
+
+    if (!emoji || emoji.length > MAX_SIGIL) {
+      return { kind: 'error', text: `An emoji is at most ${MAX_SIGIL} characters, e.g. /nametag sigil 🦀` }
+    }
+
+    return { kind: 'sigil', emoji: emoji.toLowerCase() === 'auto' ? null : emoji }
   }
 
   if (word === 'delete' || word === 'remove') {
@@ -971,7 +1093,7 @@ export function parseArgs(args: string): Parsed {
   }
 
   if (text.includes('{')) {
-    return { kind: 'template', template: text }
+    return text.length > MAX_TEMPLATE ? { kind: 'error', text: TOO_LONG } : { kind: 'template', template: text }
   }
 
   // Maybe one of the person's saved templates; the command knows which exist.

@@ -63,11 +63,14 @@ function world(
   on('session.usage', () => ({ value: { startedAt: START } as never }))
   // Two repositories exist on disk: hess-laundry and session-nametag.
   const tops = ['d:/python/hess-laundry', 'd:/python/session-nametag', '/home/luis/code/hess-laundry']
-  // The engine resolves /home/... against the drive when the tests run on Windows.
+  // The engine resolves a path it does not take for absolute: /home/... against
+  // the drive when the tests run on Windows, and D:\... against the working
+  // folder (/work/D:\...) when they run on Linux or macOS. Both prefixes go.
   const norm = (path: string) =>
     path
       .replace(/\\/g, '/')
       .toLowerCase()
+      .replace(/^\/.*\/(?=[a-z]:\/)/, '')
       .replace(/^[a-z]:(?=\/(home|etc)\/)/, '')
   on('fs.exists', ($, e) => ({ value: tops.some((t) => norm(e.path) === `${t}/.git`) }))
   on('fs.read', ($, e) => {

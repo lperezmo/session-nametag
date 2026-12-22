@@ -122,6 +122,18 @@ let isTurn = false
 /** The host and the start time never change mid-session, so they are read once. */
 let fixed: { host: string; startedAt: number } | null = null
 
+/** True once the person ran /color: the session's color is theirs, tagged or not. */
+let isColorTheirs = false
+
+/** True after a /clear took away the color you had set: there is none of yours to keep. */
+let isColorGone = false
+
+/** True from a session's end by /resume until the one it goes to is taken up. */
+let isResuming = false
+
+/** Counts the sessions that ended in this process. */
+let ends = 0
+
 /** Which system's path rules hold here; it never changes, so it is read once. */
 let system: System | null = null
 
@@ -156,7 +168,8 @@ async function save($: EngineInterface, entry: LiveEntry) {
 
 /**
  * Every other live session's entry. Stale ones (a crash, a killed terminal)
- * are deleted on the way, and so are remembered sessions past their time.
+ * are put with the ended ones on the way, and remembered sessions past their
+ * time are deleted.
  *
  * @param $ the engine interface
  * @param selfId this session's id, left out of the answer
@@ -170,8 +183,11 @@ async function others($: EngineInterface, selfId: string): Promise<LiveEntry[]> 
     if (key.startsWith(LIVE_PREFIX)) {
       const entry = asLive(await $.store.get(key))
 
-      if (!entry || !isAlive(entry, now)) {
+      if (!entry) {
         await $.store.delete(key)
+      } else if (!isAlive(entry, now)) {
+        // It may be resumed yet.
+        await retire($, entry, entry.at)
       } else if (entry.id !== selfId) {
         live.push(entry)
       }
@@ -505,6 +521,7 @@ async function isOff($: EngineInterface, config: Config, key: string): Promise<b
  * @param color the new color, or null to leave it
  * @param delayMs the wait before the first try
  * @param tries attempts left
+ * @param owner the session it is for: nothing runs once another took its place
  */
 function runSoon(
   $: EngineInterface,
@@ -512,6 +529,7 @@ function runSoon(
   color: string | null,
   delayMs = DEFER_MS,
   tries = RUN_RETRIES,
+  owner = me?.id,
 ) {
   // Only one of the eight colors is ever handed to /color, whatever the store held.
   if (color && !isColor(color)) {
@@ -523,17 +541,23 @@ function runSoon(
   }
 
   $.clock.after(delayMs, async () => {
+    // The session is another by now.
+    if (me?.id !== owner) {
+      return
+    }
+
     try {
-      if (title) {
+      // A name or color you set meanwhile stays, and so does a newer one.
+      if (title && me?.title === title && !me.isManual) {
         await $.command.run({ command: 'rename', args: title })
       }
 
-      if (color) {
+      if (color && me?.id === owner && me?.color === color) {
         await $.command.run({ command: 'color', args: color })
       }
     } catch (error) {
       if (tries > 1) {
-        runSoon($, title, color, RUN_RETRY_MS, tries - 1)
+        runSoon($, title, color, RUN_RETRY_MS, tries - 1, owner)
       } else {
         $.ui.log(
           `session-nametag could not tag this session: ${error instanceof Error ? error.message : String(error)}`,
@@ -611,27 +635,40 @@ async function countToday($: EngineInterface): Promise<number> {
 }
 
 /**
- * Tags the session once it has started. A session with turns already in it
- * was resumed or forked: one this mod tagged before gets its number and color
- * back; any other keeps its name and only gets a color.
+ * What the store holds of a session from before: the live entry it still has
+ * when it ended without saying so (a crash), else what was kept at its end.
  *
  * @param $ the engine interface
+ * @param id the session's id
  */
-async function tagAtStart($: EngineInterface) {
+async function recall($: EngineInterface, id: string) {
+  return asSeen(await $.store.get(`${LIVE_PREFIX}${id}`)) ?? asSeen(await $.store.get(`${SEEN_PREFIX}${id}`))
+}
+
+/**
+ * Tags the session once it has started. A session with turns already in it
+ * was resumed or forked: one this mod tagged before gets its number and color
+ * back; any other keeps its name and color.
+ *
+ * @param $ the engine interface
+ * @param isResumed whether the session is known to be an earlier one
+ */
+async function tagAtStart($: EngineInterface, isResumed = false) {
   const config = await readConfig($)
   const id = await $.session.id()
-  const { key } = await values($, 1)
+  const seen = await recall($, id)
+  // One that had moved to another folder takes its number there.
+  const { key } = await values($, 1, seen?.root)
 
   if (await isOff($, config, key)) {
     return
   }
 
-  const seen = asSeen(await $.store.get(`${SEEN_PREFIX}${id}`))
   // A resume (a /relaunch) keeps its place in today's count; anything else takes the next one.
   const today = seen?.today ?? (await countToday($))
 
   if (seen) {
-    me = await claim($, id, key, config, seen.color, seen.n)
+    me = await claim($, id, key, config, isColorTheirs ? null : seen.color, seen.n)
     me = {
       ...me,
       today,
@@ -661,7 +698,7 @@ async function tagAtStart($: EngineInterface) {
     return
   }
 
-  if ((await $.session.turns()) > 0) {
+  if (isResumed || (await $.session.turns()) > 0) {
     // Resumed, forked, or the mod was just installed into a running session:
     // its name and color may be the person's own, and neither can be read, so
     // leave both. It still holds a number; /nametag force tags it.
@@ -672,7 +709,7 @@ async function tagAtStart($: EngineInterface) {
     return
   }
 
-  me = { ...(await claim($, id, key, config)), today }
+  me = { ...(await claim($, id, key, config, isColorTheirs ? null : undefined)), today }
 
   const { v } = await values($, me.n)
   const title = render(resolveTemplate(config.template, config.saved), v)
@@ -748,7 +785,11 @@ async function followShell($: EngineInterface) {
   if (me.key !== key) {
     const picked = assign(key, await others($, await $.session.id()), config.color)
 
-    me = { ...me, key, n: picked.n, color: me.color && config.color !== 'auto' ? me.color : picked.color }
+    // No color of the mod's: the person set their own, and it stays.
+    const isPicked = me.color ? config.color === 'auto' : isColorGone
+    const color = isPicked ? picked.color : me.color
+
+    me = { ...me, key, n: picked.n, color }
   }
 
   me = { ...me, root: cwd, isExact: true }
@@ -791,10 +832,11 @@ async function applyNow($: EngineInterface, isPin = false): Promise<string> {
   if (!me) {
     const { key } = await values($, 1)
 
-    me = await claim($, id, key, config)
+    me = await claim($, id, key, config, isColorTheirs && !isPin ? null : undefined)
   }
 
-  if (!me.color && config.color !== 'off') {
+  // Only force colors over a color the person set.
+  if ((isPin || isColorGone) && !me.color && config.color !== 'off') {
     me = { ...me, color: assign(me.key, await others($, id), config.color).color }
   }
 
@@ -817,8 +859,9 @@ async function applyNow($: EngineInterface, isPin = false): Promise<string> {
  *
  * @param $ the engine interface
  * @param entry the session's entry
+ * @param at when it was last seen; absent, now
  */
-async function retire($: EngineInterface, entry: LiveEntry) {
+async function retire($: EngineInterface, entry: LiveEntry, at?: number) {
   await $.store.delete(`${LIVE_PREFIX}${entry.id}`)
   await $.store.set(`${SEEN_PREFIX}${entry.id}`, {
     id: entry.id,
@@ -826,7 +869,7 @@ async function retire($: EngineInterface, entry: LiveEntry) {
     color: entry.color,
     title: entry.title,
     isManual: entry.isManual,
-    at: await $.clock.now(),
+    at: at ?? (await $.clock.now()),
     updatedAt: entry.updatedAt,
     root: entry.root,
     topic: entry.topic,
@@ -847,6 +890,7 @@ async function afterClear($: EngineInterface, before: LiveEntry) {
   const id = await $.session.id()
 
   me = { ...before, id, at: await $.clock.now() }
+  isColorGone = me.color === null
   await save($, me)
   runSoon($, me.isManual ? null : me.title, me.color)
   // Ended while it was being carried over: that is still to do.
@@ -953,6 +997,12 @@ export function register(on: On) {
   // typed. Then the turn is marked, so a cd Claude makes in it is not
   // followed. The prompt itself is never read.
   on('turn.start', async ($, e, next) => {
+    // An agent's turn is not the session's: it may start while you are at the
+    // prompt, and its end would not take the mark off again.
+    if (e.agentId) {
+      return next(e)
+    }
+
     if (!isTurn) {
       await followShell($)
     }
@@ -982,9 +1032,14 @@ export function register(on: On) {
       await save($, me)
     }
 
-    if (e.command === 'color' && !isPlugin && me) {
-      me = { ...me, color: null }
-      await save($, me)
+    if (e.command === 'color' && !isPlugin) {
+      isColorTheirs = true
+      isColorGone = false
+
+      if (me) {
+        me = { ...me, color: null }
+        await save($, me)
+      }
     }
 
     if (e.command === 'model') {
@@ -1136,6 +1191,7 @@ export function register(on: On) {
         const config = await readConfig($)
 
         await $.store.set(CONFIG_KEY, { ...config, color: parsed.color })
+        isColorTheirs = false
 
         if (me && parsed.color !== 'off') {
           const live = await others($, me.id)
@@ -1184,7 +1240,43 @@ export function register(on: On) {
     // A failure here must never cost the person their command.
     .catch(($, e, next) => next(e))
 
+  // A /resume goes on as another session, and no `session.start` says so. The
+  // old one ends inside `next`; once it answers, the new one is in place.
+  on('session.load', async ($, e, next) => {
+    try {
+      const result = await next(e)
+
+      if (isResuming && isHeartbeat) {
+        // It is at the prompt, in a folder of its own.
+        shellAt = null
+        isTurn = false
+        fixed = null
+
+        try {
+          await tagAtStart($, true)
+        } catch (error) {
+          $.ui.log(
+            `session-nametag could not tag this session: ${error instanceof Error ? error.message : String(error)}`,
+          )
+        }
+      }
+
+      return result
+    } finally {
+      isResuming = false
+    }
+  })
+
   on('session.end', async ($, e, next) => {
+    const mine = ++ends
+
+    // First, so a store that fails or is slow does not lose it.
+    isResuming = e.reason === 'resume'
+
+    // Yours went with the session.
+    isColorTheirs = false
+    isColorGone = false
+
     const result = await next(e)
 
     if (me) {
@@ -1193,13 +1285,16 @@ export function register(on: On) {
       me = null
 
       if (e.reason === 'clear') {
-        await $.store.delete(`${LIVE_PREFIX}${before.id}`)
         $.clock.after(DEFER_MS, () => {
-          afterClear($, before).catch(() => undefined)
+          // Unless it was left again at once: then the session is another one.
+          if (mine === ends) {
+            afterClear($, before).catch(() => undefined)
+          }
         })
-      } else {
-        await retire($, before)
       }
+
+      // Kept after a /clear too: a /resume can go back to it.
+      await retire($, before)
     }
 
     return result

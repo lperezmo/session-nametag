@@ -22,6 +22,8 @@ type World = {
   ran: string[]
   /** What the fake session answers; a test changes it between calls. */
   session: { branch: string; turns: number; model: string; id: string; cwd: string; repoRoot: string }
+  /** How a /resume ends the session it leaves; `resume` sets it. */
+  ending: { run: () => Promise<unknown> }
   clock: ReturnType<typeof mock.clock>
 }
 
@@ -39,6 +41,12 @@ function world(
     root?: string
     /** Runs before the repository is answered: a test holds the engine there. */
     onRepo?: () => Promise<void>
+    /** While true, no command of the mod's runs. */
+    isBusy?: () => boolean
+    /** The store refuses to remember an ended session. */
+    failsToKeep?: boolean
+    /** Runs during a /resume, after the old session ended and before the new one is in place. */
+    onLoad?: () => Promise<void>
     /** What the engine says it runs on; absent, it does not say. On linux the fake disk tells case apart. */
     system?: 'windows' | 'macos' | 'linux'
     /** Files a test adds, by / path, lower-case unless on linux. */
@@ -57,8 +65,19 @@ function world(
   }
   const store = new Map<string, unknown>(Object.entries(opts.stored ?? {}))
 
+  const ending = { run: async (): Promise<unknown> => undefined }
+
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('session.end', ($, e) => ({ sessionId: e.sessionId }) as never)
+  // As the engine does it: the old session ends, then the new id holds.
+  on('session.load', async ($, e) => {
+    await ending.run()
+    await opts.onLoad?.()
+    session.id = e.id ?? 'sess-new'
+
+    // Only the engine may answer an id; the mod does not read the answer.
+    return { skip: 'a test' }
+  })
   on('command.register', ($, e) => ({ value: { command: e.name } }))
   on('session.id', () => ({ value: session.id }))
   on('session.info', () => ({ value: { platform: opts.system } as never }))
@@ -108,6 +127,10 @@ function world(
     return { value: '' }
   })
   on('command.run', ($, e) => {
+    if (opts.isBusy?.()) {
+      throw new Error('busy')
+    }
+
     ran.push(`${e.command} ${e.args}`)
 
     return { text: '' }
@@ -117,6 +140,10 @@ function world(
   on('ui.log', () => ({ value: undefined }))
   on('store.get', ($, e) => ({ value: store.get(e.key) }))
   on('store.set', ($, e) => {
+    if (opts.failsToKeep && e.key.startsWith(SEEN_PREFIX)) {
+      throw new Error('disk full')
+    }
+
     store.set(e.key, e.value)
 
     return { value: undefined }
@@ -129,13 +156,22 @@ function world(
   on('store.keys', () => ({ value: [...store.keys()] }))
   mock.env(on, { COMPUTERNAME: 'LUIS-DESKTOP', USERNAME: 'luis', ...opts.env })
 
-  return { store, ran, session, clock: mock.clock(on, { now: START }) }
+  return { store, ran, session, ending, clock: mock.clock(on, { now: START }) }
 }
 
 /** Starts the session and lets the delayed tag run. */
 async function start($: Engine, w: World) {
   await $.session.start(INTERACTIVE)
   await w.clock.advance(2000)
+}
+
+const entry = (w: World, id = 'sess-b') =>
+  w.store.get(`${LIVE_PREFIX}${id}`) as { key: string; n: number; color: string | null; title: string | null }
+
+/** Goes to another session, as a typed /resume (or /clear) does. */
+async function resume($: Engine, w: World, id: string, reason = 'resume') {
+  w.ending.run = () => $.session.end({ sessionId: w.session.id, reason } as never)
+  await $.session.load({ id } as never)
 }
 
 describe('session start', () => {
@@ -717,6 +753,257 @@ describe('after the start', () => {
     await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
     await w.clock.advance(5000)
     expect(last()).toBe('rename hess-laundry/fix/backfill')
+  })
+
+  test('an agent that starts while you are at the prompt does not stop a !cd from being followed', async ($, on) => {
+    const w = world(on)
+
+    await start($, w)
+    await w.clock.advance(3000)
+    await $.turn.start({ text: '', turnId: 'a1', agentId: 'agent-1' } as never)
+    w.session.cwd = 'D:\\Python\\session-nametag'
+    await w.clock.advance(5000)
+    expect(entry(w).key).toBe('d:/python/session-nametag')
+
+    // Nor does its end end a turn of the session's own.
+    await $.turn.start({ text: '', turnId: 't1' } as never)
+    await $.turn.complete({ answer: '', turnId: 'a1', agentId: 'agent-1', reason: 'answer' } as never)
+    w.session.cwd = ROOT
+    await w.clock.advance(5000)
+    expect(entry(w).key).toBe('d:/python/session-nametag')
+  })
+
+  test('a color you set stays through a preset, a template and a !cd, until force', async ($, on) => {
+    const w = world(on)
+    const colors = () => w.ran.filter((r) => r.startsWith('color ')).slice(1)
+
+    await start($, w)
+    await w.clock.advance(3000)
+    await $.command.run({ command: 'color', args: 'red', origin: TYPED } as never)
+    expect(colors()).toEqual(['color red'])
+
+    for (const args of ['compact', 'template {folder}']) {
+      await $.command.run({ command: 'nametag', args, origin: TYPED } as never)
+      await w.clock.advance(1000)
+    }
+
+    w.session.cwd = 'D:\\Python\\session-nametag'
+    await w.clock.advance(5000)
+    expect(entry(w)).toMatchObject({ key: 'd:/python/session-nametag', title: 'session-nametag', color: null })
+    expect(colors()).toEqual(['color red'])
+
+    await $.command.run({ command: 'nametag', args: 'force', origin: TYPED } as never)
+    await w.clock.advance(1000)
+    expect(colors().length).toBe(2)
+    expect(entry(w).color).not.toBe(null)
+  })
+
+  test('a color you set before the mod tagged the session stays through a preset', async ($, on) => {
+    const w = world(on, { env: { NAMETAG_OFF: '1' } })
+
+    await start($, w)
+    await $.command.run({ command: 'color', args: 'red', origin: TYPED } as never)
+    await $.command.run({ command: 'nametag', args: 'compact', origin: TYPED } as never)
+    await w.clock.advance(1000)
+
+    expect(w.ran.filter((r) => r.startsWith('color '))).toEqual(['color red'])
+    expect(entry(w).color).toBe(null)
+  })
+
+  test('a session that had moved to another project resumes with a number there', async ($, on) => {
+    const root = 'D:\\Python\\session-nametag'
+    const live = (id: string, key: string) => ({
+      [`${LIVE_PREFIX}${id}`]: { id, key, n: 1, color: 'red', at: START, title: 'x' },
+    })
+    const w = world(on, {
+      turns: 4,
+      stored: {
+        [CONFIG_KEY]: { template: '{folder}{ #nth}', color: 'auto', isOn: true, offFolders: [KEY] },
+        [`${SEEN_PREFIX}sess-b`]: { id: 'sess-b', n: 1, color: 'pink', title: 'session-nametag', at: START, root },
+        ...live('sess-a', 'd:/python/session-nametag'),
+      },
+    })
+
+    await start($, w)
+
+    // The folder it started in is switched off; the one it is in is not.
+    expect(entry(w)).toMatchObject({ key: 'd:/python/session-nametag', n: 2, title: 'session-nametag #2' })
+    expect(w.ran).toEqual(['rename session-nametag #2', 'color pink'])
+  })
+
+  test('a /resume takes up the session it goes to', async ($, on) => {
+    const w = world(on, {
+      stored: {
+        [CONFIG_KEY]: { template: '{folder}{/branch}', color: 'auto', isOn: true, offFolders: [] },
+        [`${SEEN_PREFIX}sess-old`]: { id: 'sess-old', n: 1, color: 'pink', title: 'hess-laundry/main', at: START },
+      },
+    })
+
+    await start($, w)
+    w.session.turns = 4
+    await resume($, w, 'sess-old')
+    await w.clock.advance(1000)
+
+    expect(entry(w, 'sess-old')).toMatchObject({ key: KEY, n: 1, color: 'pink' })
+    expect(w.store.has(`${LIVE_PREFIX}sess-b`)).toBe(false)
+    expect(w.ran.slice(2)).toEqual(['rename hess-laundry/fix/backfill', 'color pink'])
+
+    // And it is kept current from there.
+    w.session.branch = 'main'
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+    await w.clock.advance(1000)
+    expect(w.ran.pop()).toBe('rename hess-laundry/main')
+  })
+
+  test('a /resume to a session the mod never tagged leaves its name and color', async ($, on) => {
+    const w = world(on)
+
+    await start($, w)
+    await resume($, w, 'sess-new')
+    await w.clock.advance(3000)
+
+    expect(entry(w, 'sess-new')).toMatchObject({ key: KEY, color: null, isManual: true })
+    expect(w.ran.length).toBe(2)
+  })
+
+  test('a /resume to a session that crashed gives it its number and color again', async ($, on) => {
+    const old = { id: 'sess-old', key: KEY, n: 3, color: 'pink', at: START - 600_000, title: 'x', isExact: true }
+    const w = world(on, { stored: { [`${LIVE_PREFIX}sess-old`]: old } })
+
+    await start($, w)
+    await resume($, w, 'sess-old')
+    await w.clock.advance(1000)
+
+    expect(entry(w, 'sess-old')).toMatchObject({ n: 3, color: 'pink' })
+    expect(w.ran.slice(2)).toEqual([expect.stringContaining('#3 @'), 'color pink'])
+  })
+
+  test('a /resume back to a session you cleared names it again and keeps it current', async ($, on) => {
+    const w = world(on)
+
+    await start($, w)
+    await resume($, w, 'sess-c', 'clear')
+    await w.clock.advance(1000)
+    expect(entry(w, 'sess-c')).toMatchObject({ key: KEY, n: 1, title: FULL })
+
+    w.session.branch = 'main'
+    await resume($, w, 'sess-b')
+    await w.clock.advance(1000)
+    expect(entry(w)).toMatchObject({ key: KEY, n: 1, color: entry(w).color })
+    expect(entry(w).color).not.toBe(null)
+    expect(entry(w).title).toContain('hess-laundry/main @')
+  })
+
+  test('a /resume right after a /clear does not get the cleared session name', async ($, on) => {
+    const w = world(on, {
+      stored: {
+        [`${SEEN_PREFIX}sess-1`]: { id: 'sess-1', n: 1, color: null, title: 'theirs', isManual: true, at: START },
+      },
+    })
+
+    await start($, w)
+    await resume($, w, 'sess-c', 'clear')
+    await resume($, w, 'sess-1')
+    await w.clock.advance(3000)
+
+    expect(entry(w, 'sess-1')).toMatchObject({ title: 'theirs', color: null })
+    expect(w.ran.length).toBe(2)
+  })
+
+  test('a /resume is taken up even when the session it leaves could not be remembered', async ($, on) => {
+    const w = world(on, {
+      failsToKeep: true,
+      stored: { [`${SEEN_PREFIX}sess-1`]: { id: 'sess-1', n: 1, color: 'pink', title: 'x', at: START } },
+    })
+
+    await start($, w)
+    await resume($, w, 'sess-1')
+    await w.clock.advance(3000)
+
+    expect(entry(w, 'sess-1').color).toBe('pink')
+  })
+
+  test('a rename that had to wait does not put an older name back', async ($, on) => {
+    const opts = { isBusy: true }
+    const w = world(on, { isBusy: () => opts.isBusy })
+
+    await start($, w)
+    w.session.branch = 'main'
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+    opts.isBusy = false
+    await w.clock.advance(3000)
+
+    const renames = w.ran.filter((r) => r.startsWith('rename '))
+
+    expect(renames.length).toBe(1)
+    expect(renames[0]).toContain('hess-laundry/main @')
+  })
+
+  test('two /resumes in a row: the first name and color never land on the second session', async ($, on) => {
+    const seen = (id: string, color: string | null, isManual: boolean) => ({
+      [`${SEEN_PREFIX}${id}`]: { id, n: 1, color, title: 'x', isManual, at: START },
+    })
+    const w = world(on, { stored: { ...seen('sess-1', 'pink', false), ...seen('sess-2', null, true) } })
+
+    await start($, w)
+    await resume($, w, 'sess-1')
+    await resume($, w, 'sess-2')
+    await w.clock.advance(3000)
+
+    expect(w.ran.length).toBe(2)
+  })
+
+  test('a /rename and a /color typed right after a /resume are yours', async ($, on) => {
+    const w = world(on, {
+      stored: { [`${SEEN_PREFIX}sess-1`]: { id: 'sess-1', n: 1, color: 'pink', title: 'x', at: START } },
+    })
+
+    await start($, w)
+    await resume($, w, 'sess-1')
+    await $.command.run({ command: 'rename', args: 'mine', origin: TYPED } as never)
+    await $.command.run({ command: 'color', args: 'red', origin: TYPED } as never)
+    await w.clock.advance(3000)
+
+    expect(w.ran.slice(2)).toEqual(['rename mine', 'color red'])
+  })
+
+  test('a /resume into another folder, during a turn, is not taken for a !cd', async ($, on) => {
+    const other = 'D:\\Python\\session-nametag'
+    const w = world(on, {
+      stored: { [`${SEEN_PREFIX}sess-1`]: { id: 'sess-1', n: 1, color: 'pink', title: 'x', at: START, root: other } },
+      onLoad: async () => {
+        // The shell is looked at once more before the new session is in place.
+        await w.clock.advance(3000)
+        w.session.cwd = ROOT
+      },
+    })
+
+    await start($, w)
+    w.session.cwd = other
+    await w.clock.advance(3000)
+    await $.turn.start({ text: '', turnId: 't1' } as never)
+    await resume($, w, 'sess-1')
+    await w.clock.advance(5000)
+    expect(entry(w, 'sess-1')).toMatchObject({ key: 'd:/python/session-nametag', color: 'pink' })
+
+    w.session.cwd = 'D:\\Python\\third'
+    await w.clock.advance(5000)
+    expect(entry(w, 'sess-1').key).toBe('d:/python/third')
+  })
+
+  test('a /clear takes your color away, so a preset may set one again', async ($, on) => {
+    const w = world(on)
+
+    await start($, w)
+    await $.command.run({ command: 'color', args: 'red', origin: TYPED } as never)
+    await $.session.end({ sessionId: 'sess-b', reason: 'clear' } as never)
+    w.session.id = 'sess-c'
+    await w.clock.advance(1000)
+    expect(entry(w, 'sess-c').color).toBe(null)
+
+    await $.command.run({ command: 'nametag', args: 'compact', origin: TYPED } as never)
+    await w.clock.advance(1000)
+    expect(entry(w, 'sess-c').color).not.toBe(null)
   })
 
   test('a branch switch renames after the turn, and only then', async ($, on) => {

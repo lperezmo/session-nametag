@@ -110,7 +110,7 @@ Nothing leaves your machine. The mod makes no network calls and sends no
 data anywhere; everything below stays local.
 
 - **Slash commands it runs:** `/rename` and `/color`, in this session only,
-  when the session starts, when the name changes (branch switch, `/model`,
+  when the session starts or is resumed, when the name changes (branch switch, `/model`,
   topic, a `/nametag` command) and never otherwise. Each leaves one short line
   in the transcript. A mod cannot set the name silently: the built-in security
   mod keeps classic hook events such as SessionStart away from installed mods.
@@ -129,8 +129,8 @@ data anywhere; everything below stays local.
   each turn; every 2 seconds it looks at the shell's folder to follow a
   `! cd` you type; `command.run` handles
   `/nametag`, notices a manual `/rename` or `/color` and refreshes after
-  `/model`; `session.end` keeps the name across `/clear`, `/resume` and
-  `/relaunch`.
+  `/model`; `session.end` and `session.load` keep the name across `/clear`
+  and `/relaunch`, and give a session you `/resume` its own back.
 - **What it does with a folder it does not trust:** a branch, folder, host
   or remote name is stripped of control and bidi characters before it goes
   into a name, so a cloned repository cannot put an escape sequence in your

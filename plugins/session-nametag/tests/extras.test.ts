@@ -33,7 +33,7 @@ import {
 tier('user')
 
 const V: TagValues = {
-  model: 'Opus 5.5',
+  model: 'Opus 5.6',
   folder: 'pyofiles',
   dir: 'pyofiles',
   branch: 'main',
@@ -144,7 +144,7 @@ describe('hardening', () => {
   const ESC = String.fromCharCode(27)
   const RLO = String.fromCharCode(0x202e)
   const V: TagValues = {
-    model: 'Opus 5.5',
+    model: 'Opus 5.6',
     folder: 'app',
     dir: 'app',
     branch: 'main',

@@ -11,7 +11,7 @@ tier('user')
 const START = new Date(2026, 9, 7, 9, 5).getTime()
 const ROOT = 'D:\\Python\\hess-laundry'
 const KEY = 'd:/python/hess-laundry'
-const FULL = '[Opus 5.5] hess-laundry/fix/backfill @ LUIS-DESKTOP Wed Oct 7th, 2026 9:05 am'
+const FULL = '[Opus 5.6] hess-laundry/fix/backfill @ LUIS-DESKTOP Wed Oct 7th, 2026 9:05 am'
 const INTERACTIVE = { cwd: ROOT, surface: 'terminal', isInteractive: true } as const
 const TYPED = { kind: 'composer' }
 
@@ -28,7 +28,7 @@ type World = {
 }
 
 /**
- * A session in hess-laundry on LUIS-DESKTOP, on Opus 5.5, in git on
+ * A session in hess-laundry on LUIS-DESKTOP, on Opus 5.6, in git on
  * fix/backfill, with a terminal at the prompt.
  */
 function world(
@@ -58,7 +58,7 @@ function world(
   const session = {
     branch: 'fix/backfill',
     turns: opts.turns ?? 0,
-    model: 'claude-opus-5-5',
+    model: 'claude-opus-5-6',
     id: 'sess-b',
     cwd: root,
     repoRoot: opts.repoRoot ?? root,
@@ -300,7 +300,7 @@ describe('folders', () => {
 
     await start($, w)
 
-    expect(w.ran[0]).toBe('rename [Opus 5.5] hess-laundry/fix/backfill @ LUIS-DESKTOP Wed Oct 7th, 2026 9:05 am')
+    expect(w.ran[0]).toBe('rename [Opus 5.6] hess-laundry/fix/backfill @ LUIS-DESKTOP Wed Oct 7th, 2026 9:05 am')
   })
 
   test('a session started in a subfolder is named after its repository', async ($, on) => {
@@ -308,7 +308,7 @@ describe('folders', () => {
 
     await start($, w)
 
-    expect(w.ran[0]).toBe('rename [Opus 5.5] Python/fix/backfill @ LUIS-DESKTOP Wed Oct 7th, 2026 9:05 am')
+    expect(w.ran[0]).toBe('rename [Opus 5.6] Python/fix/backfill @ LUIS-DESKTOP Wed Oct 7th, 2026 9:05 am')
   })
 })
 
@@ -325,7 +325,7 @@ describe('force', () => {
 
     const forced = w.ran.filter((r) => r.startsWith('rename')).pop()
 
-    expect(forced).toBe('rename [Opus 5.5] session-nametag/main @ LUIS-DESKTOP Wed Oct 7th, 2026 9:05 am')
+    expect(forced).toBe('rename [Opus 5.6] session-nametag/main @ LUIS-DESKTOP Wed Oct 7th, 2026 9:05 am')
 
     // A later cd elsewhere does not pull the name along.
     w.session.cwd = ROOT
@@ -386,7 +386,7 @@ describe('git folders named by a .git file', () => {
     await $.session.start(linux(tree))
     await w.clock.advance(2000)
 
-    expect(w.ran[0]).toContain('rename [Opus 5.5] stove-fix/stove-fix @')
+    expect(w.ran[0]).toContain('rename [Opus 5.6] stove-fix/stove-fix @')
   })
 
   test('a folder that only claims a git folder shows nothing from it', async ($, on) => {
@@ -400,7 +400,7 @@ describe('git folders named by a .git file', () => {
     await $.session.start(linux(tree))
     await w.clock.advance(2000)
 
-    expect(w.ran[0]).toContain('rename [Opus 5.5] untrusted @')
+    expect(w.ran[0]).toContain('rename [Opus 5.6] untrusted @')
     expect(w.ran[0]).not.toContain('backfill')
   })
 
@@ -418,7 +418,7 @@ describe('git folders named by a .git file', () => {
     await $.session.start(linux(tree))
     await w.clock.advance(2000)
 
-    expect(w.ran[0]).toContain('rename [Opus 5.5] untrusted @')
+    expect(w.ran[0]).toContain('rename [Opus 5.6] untrusted @')
   })
 
   test('a submodule shows its branch: its git folder names it in core.worktree', async ($, on) => {
@@ -435,7 +435,7 @@ describe('git folders named by a .git file', () => {
     await $.session.start(linux(sub))
     await w.clock.advance(2000)
 
-    expect(w.ran[0]).toContain('rename [Opus 5.5] lib/lib-main @')
+    expect(w.ran[0]).toContain('rename [Opus 5.6] lib/lib-main @')
   })
 })
 
@@ -455,7 +455,7 @@ describe('linux', () => {
     } as never)
     await w.clock.advance(2000)
 
-    expect(w.ran[0]).toBe('rename [Opus 5.5] hess-laundry/fix/backfill @ debian-lap Wed Oct 7th, 2026 9:05 am')
+    expect(w.ran[0]).toBe('rename [Opus 5.6] hess-laundry/fix/backfill @ debian-lap Wed Oct 7th, 2026 9:05 am')
   })
 
   test('a !cd between Linux folders renames', async ($, on) => {
@@ -525,7 +525,7 @@ describe('folders whose names differ in case', () => {
     await $.session.start(at('/home/luis/Tree'))
     await w.clock.advance(2000)
 
-    expect(w.ran[0]).toContain('rename [Opus 5.5] Tree @')
+    expect(w.ran[0]).toContain('rename [Opus 5.6] Tree @')
   })
 
   test('linux: a backslash in a name is not a folder above', async ($, on) => {
@@ -536,7 +536,7 @@ describe('folders whose names differ in case', () => {
     await w.clock.advance(2000)
 
     expect(w.store.get(`${LIVE_PREFIX}sess-b`)).toMatchObject({ key: root })
-    expect(w.ran[0]).toContain('rename [Opus 5.5] hess-laundry\\old @')
+    expect(w.ran[0]).toContain('rename [Opus 5.6] hess-laundry\\old @')
   })
 
   test('linux: a folder switched off before is still off, and on here brings it back', async ($, on) => {
@@ -1083,7 +1083,7 @@ describe('after the start', () => {
     await $.command.run({ command: 'model', args: 'fable', origin: TYPED } as never)
     await w.clock.advance(1000)
 
-    expect(w.ran).toContain(`rename ${FULL.replace('Opus 5.5', 'Fable 5.1')}`)
+    expect(w.ran).toContain(`rename ${FULL.replace('Opus 5.6', 'Fable 5.1')}`)
   })
 
   test('/nametag compact saves the preset and renames this session', async ($, on) => {

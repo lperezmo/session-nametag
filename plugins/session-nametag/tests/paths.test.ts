@@ -5,6 +5,7 @@ import {
   baseName,
   folderKey,
   isOffFor,
+  offCount,
   isWithin,
   ownFor,
   parentOf,
@@ -105,6 +106,8 @@ describe('paths per system', () => {
     expect(isOffFor(withPower([], '/x/foo', false, 'linux'), '/x/Foo')).toBe(false)
     expect(isOffFor(withPower([], '/x/foo', false, 'linux'), '/x/foo')).toBe(true)
     expect(withPower([], 'd:/x', false, 'windows')).toEqual(['d:/x'])
+    expect(offCount(['/x/foo', 'exact:/x/Foo', '/y'])).toBe(2)
+    expect(offCount(['exact:/x/foo', 'exact:/x/Foo'])).toBe(2)
   })
 
   test('a folder keeps the color it had', () => {

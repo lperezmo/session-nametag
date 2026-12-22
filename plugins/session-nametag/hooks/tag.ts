@@ -386,7 +386,8 @@ export function trimEnd(path: string, system: System): string {
 }
 
 /**
- * The folder holding a folder; the path itself when there is none above.
+ * The folder holding a folder; empty above a top one such as `/x`, and the
+ * path itself when it has no separator.
  *
  * @param path the folder, with no separator at its end
  * @param system the system it is on
@@ -530,6 +531,19 @@ export function withPower(offFolders: readonly string[], key: string, isOn: bool
   }
 
   return [...new Set([...offFolders, savedKey(key, system)])]
+}
+
+/**
+ * How many folders are switched off. One that an older version saved and that
+ * was since switched off under its own key counts once.
+ *
+ * @param offFolders the list, by saved key
+ */
+export function offCount(offFolders: readonly string[]): number {
+  const exact = offFolders.filter((saved) => saved.startsWith(EXACT))
+  const covered = exact.map((saved) => oldKey(saved.slice(EXACT.length)))
+
+  return exact.length + offFolders.filter((saved) => !saved.startsWith(EXACT) && !covered.includes(saved)).length
 }
 
 /**
@@ -769,6 +783,8 @@ export type LiveEntry = {
   codename?: string
   /** Its place among the sessions opened that day on this machine. */
   today?: number
+  /** True when `key` is written as it is now; absent where an older version, which lowercased it, wrote it. */
+  isExact?: boolean
 }
 
 /** A session's name and color, kept after it ends so a resume can restore them. */
@@ -803,7 +819,7 @@ export type Config = {
   offFolders: string[]
   /** The person's own templates by name (`/nametag save`). */
   saved: Record<string, string>
-  /** Emoji the person picked per folder key (`/nametag sigil`). */
+  /** Emoji the person picked per folder, by saved key (`/nametag sigil`). */
   sigils: Record<string, string>
 }
 
@@ -851,7 +867,7 @@ function asStrings(raw: unknown): Record<string, string> {
     for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
       const text = typeof v === 'string' ? clean(v, MAX_SIGIL).trim() : ''
 
-      if (text && k !== '__proto__' && k.length <= MAX_PATH) {
+      if (text && k !== '__proto__' && k.length <= MAX_SAVED_KEY) {
         out[k] = text
       }
     }
@@ -899,7 +915,14 @@ export function asLive(raw: unknown): LiveEntry | null {
     return null
   }
 
-  return { id: o.id, key: o.key, n: o.n, at: o.at, ...asShared(o) }
+  return {
+    id: o.id,
+    key: o.key,
+    n: o.n,
+    at: o.at,
+    ...asShared(o),
+    ...(o.isExact === true ? { isExact: true } : {}),
+  }
 }
 
 /**
@@ -971,6 +994,17 @@ export function isAlive(entry: LiveEntry, now: number): boolean {
 }
 
 /**
+ * Whether another session's entry is for a folder. One an older version wrote
+ * holds the lowercased key, which any of the folders it may stand for counts.
+ *
+ * @param o the entry
+ * @param key the folder key
+ */
+export function isIn(o: LiveEntry, key: string): boolean {
+  return o.key === key || (!o.isExact && o.key === oldKey(key))
+}
+
+/**
  * The number and color a new session should take, given the other live ones.
  * When two sessions start at the same moment and pick the same number, the
  * one whose id sorts later moves on, which `settle` decides after both wrote.
@@ -984,7 +1018,7 @@ export function assign(
   others: readonly LiveEntry[],
   colorChoice: string,
 ): { n: number; color: string | null } {
-  const n = pickNumber(others.filter((o) => o.key === key).map((o) => o.n))
+  const n = pickNumber(others.filter((o) => isIn(o, key)).map((o) => o.n))
   const color =
     colorChoice === 'off'
       ? null
@@ -1006,7 +1040,7 @@ export function assign(
  * @param others the other sessions' live entries
  */
 export function mustYield(me: LiveEntry, others: readonly LiveEntry[]): boolean {
-  return others.some((o) => o.key === me.key && o.n === me.n && o.id < me.id)
+  return others.some((o) => isIn(o, me.key) && o.n === me.n && o.id < me.id)
 }
 
 export type Parsed =

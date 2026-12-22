@@ -442,8 +442,8 @@ describe('linux', () => {
 
 describe('folders whose names differ in case', () => {
   const at = (root: string) => ({ cwd: root, surface: 'terminal', isInteractive: true }) as never
-  const live = (key: string, n = 1) => ({
-    [`${LIVE_PREFIX}sess-a`]: { id: 'sess-a', key, n, color: 'red', at: START, title: 'x', isManual: false },
+  const live = (key: string, isExact = true) => ({
+    [`${LIVE_PREFIX}sess-a`]: { id: 'sess-a', key, n: 1, color: 'red', at: START, title: 'x', isExact },
   })
   const saved = (w: World) => w.store.get(CONFIG_KEY) as { offFolders: string[]; sigils: Record<string, string> }
 
@@ -558,19 +558,88 @@ describe('folders whose names differ in case', () => {
     expect(w.store.get(`${LIVE_PREFIX}sess-b`)).toMatchObject({ key: root, n: 2 })
   })
 
-  test("linux: an entry with another folder's key is left as it is", async ($, on) => {
+  test('linux: a session an older version still runs holds its number', async ($, on) => {
+    const root = '/home/luis/Foo'
+    const w = world(on, { root, system: 'linux', stored: live('/home/luis/foo', false) })
+
+    await $.session.start(at(root))
+    await w.clock.advance(2000)
+
+    expect(w.store.get(`${LIVE_PREFIX}sess-b`)).toMatchObject({ key: root, n: 2 })
+  })
+
+  test('linux: the repository the shell is in counts only when it is spelled the same', async ($, on) => {
+    const root = '/home/luis/Foo/src'
+    const w = world(on, { root, repoRoot: '/home/luis/foo', system: 'linux' })
+
+    await $.session.start(at(root))
+    await w.clock.advance(2000)
+
+    expect(w.store.get(`${LIVE_PREFIX}sess-b`)).toMatchObject({ key: root })
+  })
+
+  test('linux: an older entry is carried over for the folder it was pinned to', async ($, on) => {
+    const root = '/home/luis/Bar'
+    const w = world(on, {
+      root: '/home/luis/Foo',
+      // The shell is in the repository above: the folder's own decides.
+      repoRoot: '/home/luis',
+      system: 'linux',
+      files: { [`${root}/.git`]: '' },
+      stored: {
+        [`${LIVE_PREFIX}sess-b`]: { id: 'sess-b', key: '/home/luis/bar', n: 2, color: 'pink', at: START, root },
+      },
+    })
+
+    await $.session.start(at('/home/luis/Foo'))
+
+    expect(w.store.get(`${LIVE_PREFIX}sess-b`)).toMatchObject({ key: root, n: 2 })
+  })
+
+  test('linux: a session that ends or clears while its older entry is carried over', async ($, on) => {
+    let arrived = () => {}
+    let release = () => {}
+    const isAsked = new Promise<void>((resolve) => (arrived = resolve))
+    const isFree = new Promise<void>((resolve) => (release = resolve))
+    const root = '/home/luis/Foo'
+    const w = world(on, {
+      root,
+      system: 'linux',
+      onRepo: () => {
+        arrived()
+
+        return isFree
+      },
+      stored: {
+        [`${LIVE_PREFIX}sess-b`]: { id: 'sess-b', key: '/home/luis/foo', n: 1, color: 'pink', at: START, title: 'x' },
+      },
+    })
+    const starting = $.session.start(at(root))
+
+    await isAsked
+    await $.session.end({ sessionId: 'sess-b', reason: 'clear' } as never)
+    w.session.id = 'sess-c'
+    release()
+    await starting
+    expect([...w.store.keys()].filter((k) => k.startsWith(LIVE_PREFIX))).toEqual([])
+
+    await w.clock.advance(2000)
+    expect(w.store.get(`${LIVE_PREFIX}sess-c`)).toMatchObject({ key: root, n: 1 })
+  })
+
+  test('linux: an older entry whose project is gone takes the key its folder has now', async ($, on) => {
     const root = '/home/luis/Foo'
     const w = world(on, {
       root,
       system: 'linux',
       stored: {
-        [`${LIVE_PREFIX}sess-b`]: { id: 'sess-b', key: '/home/luis/bar', n: 1, color: 'pink', at: START, title: 'x' },
+        [`${LIVE_PREFIX}sess-b`]: { id: 'sess-b', key: '/home/luis/gone', n: 1, color: 'pink', at: START, title: 'x' },
       },
     })
 
     await $.session.start(at(root))
 
-    expect(w.store.get(`${LIVE_PREFIX}sess-b`)).toMatchObject({ key: '/home/luis/bar' })
+    expect(w.store.get(`${LIVE_PREFIX}sess-b`)).toMatchObject({ key: root, n: 1 })
   })
 
   test('linux: a /rename typed while an older entry is carried over stays yours', async ($, on) => {

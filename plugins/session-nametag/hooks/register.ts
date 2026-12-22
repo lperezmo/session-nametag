@@ -37,6 +37,7 @@ import {
   isAlive,
   isColor,
   isCount,
+  isIn,
   isOffFor,
   isPreset,
   isWithin,
@@ -44,6 +45,7 @@ import {
   MAX_SAVED,
   modelLabel,
   mustYield,
+  offCount,
   oldKey,
   own,
   parentOf,
@@ -435,35 +437,46 @@ async function values(
 /**
  * Rewrites this session's folder key as it is written now, when an older
  * version of the mod wrote the entry: the folder did not change, so neither
- * should the number or the color. Only a number another session took under
- * the new key meanwhile is given up. The entry is changed as it stands once
- * the key is known: a /rename or the session's end may have come meanwhile.
+ * should the number or the color. Only a number another session took meanwhile
+ * is given up. The entry is changed as it stands once the key is known: a
+ * /rename or the session's end may have come meanwhile.
  *
  * @param $ the engine interface
  */
 async function renewKey($: EngineInterface) {
-  if (!me) {
+  if (!me || me.isExact) {
     return
   }
 
   const { id, key: before, n, root } = me
   const folder = root ?? (await $.session.root())
+  const system = await systemOf($)
   // The shell may stand in another repository, so the folder's own is tried too.
-  const own = (await findRepo($, folder))?.top ?? folder
-  const keys = [(await values($, n, folder)).key, folderKey(own, await systemOf($))]
-  const key = keys.find((k) => oldKey(k) === before)
+  const top = folderKey((await findRepo($, folder))?.top ?? folder, system)
+  const match = [(await values($, n, folder)).key, top].find((k) => oldKey(k) === before)
+  // No match: the folder's project is another one by now (a worktree since removed).
+  const key = match ?? (system === 'windows' ? before : top)
 
-  if (key === undefined || key === before) {
+  if (me?.id !== id || me.key !== before) {
     return
   }
 
-  const live = await others($, id)
+  me = { ...me, key, isExact: true }
+  await save($, me)
 
-  if (me?.id === id && me.key === before) {
-    const isTaken = live.some((o) => o.key === key && o.n === n)
+  for (let i = 0; i < 5; i++) {
+    const live = await others($, id)
 
-    me = { ...me, key, n: isTaken ? assign(key, live, 'off').n : n }
+    if (me?.id !== id || me.key !== key || !mustYield(me, live)) {
+      break
+    }
+
+    me = { ...me, n: assign(key, live, 'off').n }
     await save($, me)
+  }
+
+  if (me?.id === id && me.n !== n) {
+    await refresh($)
   }
 }
 
@@ -553,7 +566,7 @@ async function claim(
   const now = await $.clock.now()
   let live = await others($, id)
   const picked = assign(key, live, config.color)
-  const isFree = preferN !== undefined && !live.some((o) => o.key === key && o.n === preferN)
+  const isFree = preferN !== undefined && !live.some((o) => isIn(o, key) && o.n === preferN)
   const entry: LiveEntry = {
     id,
     key,
@@ -563,6 +576,7 @@ async function claim(
     title: null,
     isManual: false,
     codename: codenameFor(id),
+    isExact: true,
   }
 
   await save($, entry)
@@ -737,7 +751,7 @@ async function followShell($: EngineInterface) {
     me = { ...me, key, n: picked.n, color: me.color && config.color !== 'auto' ? me.color : picked.color }
   }
 
-  me = { ...me, root: cwd }
+  me = { ...me, root: cwd, isExact: true }
   await save($, me)
   await refresh($)
 
@@ -771,7 +785,7 @@ async function applyNow($: EngineInterface, isPin = false): Promise<string> {
       me = me ? { ...me, key, n: picked.n, color } : await claim($, id, key, config)
     }
 
-    me = { ...me, root: here }
+    me = { ...me, root: here, isExact: true }
   }
 
   if (!me) {
@@ -835,6 +849,8 @@ async function afterClear($: EngineInterface, before: LiveEntry) {
   me = { ...before, id, at: await $.clock.now() }
   await save($, me)
   runSoon($, me.isManual ? null : me.title, me.color)
+  // Ended while it was being carried over: that is still to do.
+  await renewKey($)
 }
 
 /**
@@ -856,7 +872,7 @@ async function status($: EngineInterface): Promise<string> {
     me
       ? `This session: ${me.title ?? '(name left as is)'}${me.color ? `, ${me.color}` : ''}${me.isManual ? ', name kept as you set it' : ''}`
       : 'This session is not tagged. /nametag force tags it.',
-    `Naming: ${template}. Color: ${config.color}.${config.isOn ? '' : ' Off for new sessions.'}${config.offFolders.length ? ` Off in ${config.offFolders.length} folder(s).` : ''}`,
+    `Naming: ${template}. Color: ${config.color}.${config.isOn ? '' : ' Off for new sessions.'}${config.offFolders.length ? ` Off in ${offCount(config.offFolders)} folder(s).` : ''}`,
   ]
 
   if (live.length) {
@@ -899,8 +915,13 @@ export function register(on: On) {
       isHeartbeat = true
       $.clock.every(HEARTBEAT_MS, async () => {
         if (me) {
-          me = { ...me, at: await $.clock.now() }
-          await save($, me)
+          const at = await $.clock.now()
+
+          // Read again: the wait may have seen a change, or the session's end.
+          if (me) {
+            me = { ...me, at }
+            await save($, me)
+          }
         }
       })
       $.clock.every(FOLLOW_MS, () => followShell($))

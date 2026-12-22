@@ -57,10 +57,16 @@ describe('git', () => {
   })
 
   test('a worktree .git file points at its git folder', () => {
-    expect(gitDirFromFile('gitdir: D:/Python/x/.git/worktrees/y\n', 'D:/Python/y')).toBe('D:/Python/x/.git/worktrees/y')
-    expect(gitDirFromFile('gitdir: ../x/.git/worktrees/y\n', '/home/u/y')).toBe('/home/u/y/../x/.git/worktrees/y')
-    expect(gitDirFromFile('nonsense', '/a')).toBe('')
-    expect(gitDirFromFile('gitdir: /home/u/x/.git/worktrees/y', '/home/u/y')).toBe('/home/u/x/.git/worktrees/y')
+    expect(gitDirFromFile('gitdir: D:/Python/x/.git/worktrees/y\n', 'D:/Python/y', 'windows')).toBe(
+      'D:/Python/x/.git/worktrees/y',
+    )
+    expect(gitDirFromFile('gitdir: ../x/.git/worktrees/y\n', '/home/u/y', 'linux')).toBe(
+      '/home/u/y/../x/.git/worktrees/y',
+    )
+    expect(gitDirFromFile('nonsense', '/a', 'linux')).toBe('')
+    expect(gitDirFromFile('gitdir: /home/u/x/.git/worktrees/y', '/home/u/y', 'linux')).toBe(
+      '/home/u/x/.git/worktrees/y',
+    )
   })
 
   test('the origin url from the config', () => {
@@ -167,22 +173,24 @@ describe('hardening', () => {
   })
 
   test('a .git file cannot point the mod at a network share the repository is not on', () => {
-    expect(gitDirFromFile('gitdir: \\\\evil\\share\\x\n', 'D:/Python/y')).toBe('')
-    expect(gitDirFromFile('gitdir: //evil/share/x\n', '/home/u/y')).toBe('')
-    expect(gitDirFromFile('gitdir: \\\\?\\UNC\\evil\\share\n', 'D:/Python/y')).toBe('')
-    expect(gitPath('\\\\evil\\share', 'D:/x/.git/worktrees/y')).toBe('')
+    expect(gitDirFromFile('gitdir: \\\\evil\\share\\x\n', 'D:/Python/y', 'windows')).toBe('')
+    expect(gitDirFromFile('gitdir: //evil/share/x\n', '/home/u/y', 'linux')).toBe('')
+    expect(gitDirFromFile('gitdir: \\\\?\\UNC\\evil\\share\n', 'D:/Python/y', 'windows')).toBe('')
+    expect(gitPath('\\\\evil\\share', 'D:/x/.git/worktrees/y', 'windows')).toBe('')
     // A repository that lives on a share may name its own share.
-    expect(gitDirFromFile('gitdir: \\\\nas\\code\\x\\.git\\worktrees\\y\n', '\\\\NAS\\code\\y')).toBe(
+    expect(gitDirFromFile('gitdir: \\\\nas\\code\\x\\.git\\worktrees\\y\n', '\\\\NAS\\code\\y', 'windows')).toBe(
       '\\\\nas\\code\\x\\.git\\worktrees\\y',
     )
-    expect(gitDirFromFile(`gitdir: /tmp/${ESC}[2Jx\n`, '/home/u/y')).toBe('')
+    expect(gitDirFromFile(`gitdir: /tmp/${ESC}[2Jx\n`, '/home/u/y', 'linux')).toBe('')
     // The long forms: a share is a share however it is spelled, and a drive is not one.
-    expect(gitPath('\\\\?\\UNC\\evil\\share\\x', '\\\\?\\UNC\\nas\\code\\y')).toBe('')
-    expect(gitPath('\\\\.\\UNC\\evil\\share\\x', '\\\\nas\\code\\y')).toBe('')
-    expect(gitPath('\\\\\\evil\\share\\x', 'D:/wt')).toBe('')
+    expect(gitPath('\\\\?\\UNC\\evil\\share\\x', '\\\\?\\UNC\\nas\\code\\y', 'windows')).toBe('')
+    expect(gitPath('\\\\.\\UNC\\evil\\share\\x', '\\\\nas\\code\\y', 'windows')).toBe('')
+    expect(gitPath('\\\\\\evil\\share\\x', 'D:/wt', 'windows')).toBe('')
     expect(shareOf('\\\\?\\UNC\\NAS\\code\\y')).toBe(shareOf('//nas/code'))
-    expect(gitPath('\\\\?\\D:\\repo\\.git\\worktrees\\y', 'D:/wt')).toBe('\\\\?\\D:\\repo\\.git\\worktrees\\y')
-    expect(gitDirFromFile('gitdir: /' + 'a'.repeat(5000), '/home/u/y')).toBe('')
+    expect(gitPath('\\\\?\\D:\\repo\\.git\\worktrees\\y', 'D:/wt', 'windows')).toBe(
+      '\\\\?\\D:\\repo\\.git\\worktrees\\y',
+    )
+    expect(gitDirFromFile('gitdir: /' + 'a'.repeat(5000), '/home/u/y', 'linux')).toBe('')
   })
 
   test('credentials in a remote url never reach the name', () => {
@@ -234,26 +242,28 @@ describe('hardening', () => {
 
 describe('the way back from a git folder', () => {
   test('a worktree is named in its gitdir file, absolute or relative', () => {
-    expect(backReference('/home/u/trees/y/.git\n', '/home/u/x/.git/worktrees/y')).toBe('/home/u/trees/y/.git')
-    expect(backReference('../../../../trees/y/.git\n', '/home/u/x/.git/worktrees/y')).toBe('/home/u/trees/y/.git')
-    expect(backReference('D:\\trees\\y\\.git\r\n', 'D:/x/.git/worktrees/y')).toBe('D:/trees/y/.git')
-    expect(backReference('', '/a')).toBe('')
-    expect(backReference(`/tmp/${String.fromCharCode(27)}[2J/.git`, '/a')).toBe('')
+    expect(backReference('/home/u/trees/y/.git\n', '/home/u/x/.git/worktrees/y', 'linux')).toBe('/home/u/trees/y/.git')
+    expect(backReference('../../../../trees/y/.git\n', '/home/u/x/.git/worktrees/y', 'linux')).toBe(
+      '/home/u/trees/y/.git',
+    )
+    expect(backReference('D:\\trees\\y\\.git\r\n', 'D:/x/.git/worktrees/y', 'windows')).toBe('D:/trees/y/.git')
+    expect(backReference('', '/a', 'linux')).toBe('')
+    expect(backReference(`/tmp/${String.fromCharCode(27)}[2J/.git`, '/a', 'linux')).toBe('')
   })
 
   test('a submodule is named in core.worktree', () => {
     const config = '[core]\n\tbare = false\n\tworktree = ../../../vendor/lib\n[remote "origin"]\n\turl = x\n'
 
-    expect(workTreeFromConfig(config, '/home/u/x/.git/modules/lib')).toBe('/home/u/x/vendor/lib')
-    expect(workTreeFromConfig('[core]\n\tworktree = "/home/u/my tree"\n', '/g')).toBe('/home/u/my tree')
-    expect(workTreeFromConfig('[core]\n\tbare = false\n', '/g')).toBe('')
+    expect(workTreeFromConfig(config, '/home/u/x/.git/modules/lib', 'linux')).toBe('/home/u/x/vendor/lib')
+    expect(workTreeFromConfig('[core]\n\tworktree = "/home/u/my tree"\n', '/g', 'linux')).toBe('/home/u/my tree')
+    expect(workTreeFromConfig('[core]\n\tbare = false\n', '/g', 'linux')).toBe('')
     // Only [core] counts.
-    expect(workTreeFromConfig('[other]\n\tworktree = /x\n', '/g')).toBe('')
+    expect(workTreeFromConfig('[other]\n\tworktree = /x\n', '/g', 'linux')).toBe('')
   })
 
   test('two spellings of one place are the same path', () => {
-    expect(foldPath('/a/b/../c/./d/')).toBe('/a/c/d')
-    expect(isSamePath('D:\\Trees\\y\\.git', 'd:/trees/x/../y/.git')).toBe(true)
-    expect(isSamePath('/home/u/trees/y/.git', '/home/u/trees/z/.git')).toBe(false)
+    expect(foldPath('/a/b/../c/./d/', 'linux')).toBe('/a/c/d')
+    expect(isSamePath('D:\\Trees\\y\\.git', 'd:/trees/x/../y/.git', 'windows')).toBe(true)
+    expect(isSamePath('/home/u/trees/y/.git', '/home/u/trees/z/.git', 'linux')).toBe(false)
   })
 })

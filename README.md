@@ -18,7 +18,7 @@ to tell apart.
 - **Stays current**: after a turn that switched branches, a `/model`, or a
   `! cd` you type into another folder, the name is updated. A `/rename` you type yourself stops that for the session,
   and a `/color` you type stays until `/nametag force` or `/nametag color`.
-- **Resume aware**: a session reopened with `--resume` or `/relaunch` gets its
+- **Resume aware**: a session reopened with `--resume`, `/resume` or `/relaunch` gets its
   number and color back. A session it never tagged (an older resume, or one
   already running when you install the mod) keeps its name and color until
   you run `/nametag force`.
@@ -129,8 +129,8 @@ data anywhere; everything below stays local.
   each turn; every 2 seconds it looks at the shell's folder to follow a
   `! cd` you type; `command.run` handles
   `/nametag`, notices a manual `/rename` or `/color` and refreshes after
-  `/model`; `session.end` and `session.load` keep the name across `/clear`
-  and `/relaunch`, and give a session you `/resume` its own back.
+  `/model`; `session.end` keeps the name across `/clear` and `/relaunch`;
+  `session.load` gives a session you `/resume` its own back.
 - **What it does with a folder it does not trust:** a branch, folder, host
   or remote name is stripped of control and bidi characters before it goes
   into a name, so a cloned repository cannot put an escape sequence in your

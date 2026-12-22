@@ -41,6 +41,10 @@ function world(
     root?: string
     /** Runs before the repository is answered: a test holds the engine there. */
     onRepo?: () => Promise<void>
+    /** While true, no command of the mod's runs. */
+    isBusy?: () => boolean
+    /** The store refuses to remember an ended session. */
+    failsToKeep?: boolean
     /** Runs during a /resume, after the old session ended and before the new one is in place. */
     onLoad?: () => Promise<void>
     /** What the engine says it runs on; absent, it does not say. On linux the fake disk tells case apart. */
@@ -123,6 +127,10 @@ function world(
     return { value: '' }
   })
   on('command.run', ($, e) => {
+    if (opts.isBusy?.()) {
+      throw new Error('busy')
+    }
+
     ran.push(`${e.command} ${e.args}`)
 
     return { text: '' }
@@ -132,6 +140,10 @@ function world(
   on('ui.log', () => ({ value: undefined }))
   on('store.get', ($, e) => ({ value: store.get(e.key) }))
   on('store.set', ($, e) => {
+    if (opts.failsToKeep && e.key.startsWith(SEEN_PREFIX)) {
+      throw new Error('disk full')
+    }
+
     store.set(e.key, e.value)
 
     return { value: undefined }
@@ -156,9 +168,9 @@ async function start($: Engine, w: World) {
 const entry = (w: World, id = 'sess-b') =>
   w.store.get(`${LIVE_PREFIX}${id}`) as { key: string; n: number; color: string | null; title: string | null }
 
-/** Goes to another session, as a typed /resume does. */
-async function resume($: Engine, w: World, id: string) {
-  w.ending.run = () => $.session.end({ sessionId: w.session.id, reason: 'resume' } as never)
+/** Goes to another session, as a typed /resume (or /clear) does. */
+async function resume($: Engine, w: World, id: string, reason = 'resume') {
+  w.ending.run = () => $.session.end({ sessionId: w.session.id, reason } as never)
   await $.session.load({ id } as never)
 }
 
@@ -855,7 +867,7 @@ describe('after the start', () => {
   })
 
   test('a /resume to a session that crashed gives it its number and color again', async ($, on) => {
-    const old = { id: 'sess-old', key: KEY, n: 3, color: 'pink', at: START, title: 'x', isExact: true }
+    const old = { id: 'sess-old', key: KEY, n: 3, color: 'pink', at: START - 600_000, title: 'x', isExact: true }
     const w = world(on, { stored: { [`${LIVE_PREFIX}sess-old`]: old } })
 
     await start($, w)
@@ -864,6 +876,67 @@ describe('after the start', () => {
 
     expect(entry(w, 'sess-old')).toMatchObject({ n: 3, color: 'pink' })
     expect(w.ran.slice(2)).toEqual([expect.stringContaining('#3 @'), 'color pink'])
+  })
+
+  test('a /resume back to a session you cleared names it again and keeps it current', async ($, on) => {
+    const w = world(on)
+
+    await start($, w)
+    await resume($, w, 'sess-c', 'clear')
+    await w.clock.advance(1000)
+    expect(entry(w, 'sess-c')).toMatchObject({ key: KEY, n: 1, title: FULL })
+
+    w.session.branch = 'main'
+    await resume($, w, 'sess-b')
+    await w.clock.advance(1000)
+    expect(entry(w)).toMatchObject({ key: KEY, n: 1, color: entry(w).color })
+    expect(entry(w).color).not.toBe(null)
+    expect(entry(w).title).toContain('hess-laundry/main @')
+  })
+
+  test('a /resume right after a /clear does not get the cleared session name', async ($, on) => {
+    const w = world(on, {
+      stored: {
+        [`${SEEN_PREFIX}sess-1`]: { id: 'sess-1', n: 1, color: null, title: 'theirs', isManual: true, at: START },
+      },
+    })
+
+    await start($, w)
+    await resume($, w, 'sess-c', 'clear')
+    await resume($, w, 'sess-1')
+    await w.clock.advance(3000)
+
+    expect(entry(w, 'sess-1')).toMatchObject({ title: 'theirs', color: null })
+    expect(w.ran.length).toBe(2)
+  })
+
+  test('a /resume is taken up even when the session it leaves could not be remembered', async ($, on) => {
+    const w = world(on, {
+      failsToKeep: true,
+      stored: { [`${SEEN_PREFIX}sess-1`]: { id: 'sess-1', n: 1, color: 'pink', title: 'x', at: START } },
+    })
+
+    await start($, w)
+    await resume($, w, 'sess-1')
+    await w.clock.advance(3000)
+
+    expect(entry(w, 'sess-1').color).toBe('pink')
+  })
+
+  test('a rename that had to wait does not put an older name back', async ($, on) => {
+    const opts = { isBusy: true }
+    const w = world(on, { isBusy: () => opts.isBusy })
+
+    await start($, w)
+    w.session.branch = 'main'
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+    opts.isBusy = false
+    await w.clock.advance(3000)
+
+    const renames = w.ran.filter((r) => r.startsWith('rename '))
+
+    expect(renames.length).toBe(1)
+    expect(renames[0]).toContain('hess-laundry/main @')
   })
 
   test('two /resumes in a row: the first name and color never land on the second session', async ($, on) => {
@@ -897,7 +970,7 @@ describe('after the start', () => {
   test('a /resume into another folder, during a turn, is not taken for a !cd', async ($, on) => {
     const other = 'D:\\Python\\session-nametag'
     const w = world(on, {
-      stored: { [`${SEEN_PREFIX}sess-1`]: { id: 'sess-1', n: 1, color: 'pink', title: 'x', at: START, root: ROOT } },
+      stored: { [`${SEEN_PREFIX}sess-1`]: { id: 'sess-1', n: 1, color: 'pink', title: 'x', at: START, root: other } },
       onLoad: async () => {
         // The shell is looked at once more before the new session is in place.
         await w.clock.advance(3000)
@@ -911,11 +984,11 @@ describe('after the start', () => {
     await $.turn.start({ text: '', turnId: 't1' } as never)
     await resume($, w, 'sess-1')
     await w.clock.advance(5000)
-    expect(entry(w, 'sess-1')).toMatchObject({ key: KEY, color: 'pink' })
+    expect(entry(w, 'sess-1')).toMatchObject({ key: 'd:/python/session-nametag', color: 'pink' })
 
-    w.session.cwd = other
+    w.session.cwd = 'D:\\Python\\third'
     await w.clock.advance(5000)
-    expect(entry(w, 'sess-1').key).toBe('d:/python/session-nametag')
+    expect(entry(w, 'sess-1').key).toBe('d:/python/third')
   })
 
   test('a /clear takes your color away, so a preset may set one again', async ($, on) => {

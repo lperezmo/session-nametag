@@ -131,6 +131,9 @@ let isColorGone = false
 /** True from a session's end by /resume until the one it goes to is taken up. */
 let isResuming = false
 
+/** Counts the sessions that ended in this process. */
+let ends = 0
+
 /** Which system's path rules hold here; it never changes, so it is read once. */
 let system: System | null = null
 
@@ -165,7 +168,8 @@ async function save($: EngineInterface, entry: LiveEntry) {
 
 /**
  * Every other live session's entry. Stale ones (a crash, a killed terminal)
- * are deleted on the way, and so are remembered sessions past their time.
+ * are put with the ended ones on the way, and remembered sessions past their
+ * time are deleted.
  *
  * @param $ the engine interface
  * @param selfId this session's id, left out of the answer
@@ -179,8 +183,11 @@ async function others($: EngineInterface, selfId: string): Promise<LiveEntry[]> 
     if (key.startsWith(LIVE_PREFIX)) {
       const entry = asLive(await $.store.get(key))
 
-      if (!entry || !isAlive(entry, now)) {
+      if (!entry) {
         await $.store.delete(key)
+      } else if (!isAlive(entry, now)) {
+        // It may be resumed yet.
+        await retire($, entry, entry.at)
       } else if (entry.id !== selfId) {
         live.push(entry)
       }
@@ -540,8 +547,8 @@ function runSoon(
     }
 
     try {
-      // A name or color you set meanwhile stays.
-      if (title && !me?.isManual) {
+      // A name or color you set meanwhile stays, and so does a newer one.
+      if (title && me?.title === title && !me.isManual) {
         await $.command.run({ command: 'rename', args: title })
       }
 
@@ -641,7 +648,7 @@ async function recall($: EngineInterface, id: string) {
 /**
  * Tags the session once it has started. A session with turns already in it
  * was resumed or forked: one this mod tagged before gets its number and color
- * back; any other keeps its name and only gets a color.
+ * back; any other keeps its name and color.
  *
  * @param $ the engine interface
  * @param isResumed whether the session is known to be an earlier one
@@ -852,8 +859,9 @@ async function applyNow($: EngineInterface, isPin = false): Promise<string> {
  *
  * @param $ the engine interface
  * @param entry the session's entry
+ * @param at when it was last seen; absent, now
  */
-async function retire($: EngineInterface, entry: LiveEntry) {
+async function retire($: EngineInterface, entry: LiveEntry, at?: number) {
   await $.store.delete(`${LIVE_PREFIX}${entry.id}`)
   await $.store.set(`${SEEN_PREFIX}${entry.id}`, {
     id: entry.id,
@@ -861,7 +869,7 @@ async function retire($: EngineInterface, entry: LiveEntry) {
     color: entry.color,
     title: entry.title,
     isManual: entry.isManual,
-    at: await $.clock.now(),
+    at: at ?? (await $.clock.now()),
     updatedAt: entry.updatedAt,
     root: entry.root,
     topic: entry.topic,
@@ -1235,29 +1243,40 @@ export function register(on: On) {
   // A /resume goes on as another session, and no `session.start` says so. The
   // old one ends inside `next`; once it answers, the new one is in place.
   on('session.load', async ($, e, next) => {
-    const result = await next(e)
+    try {
+      const result = await next(e)
 
-    if (isResuming && isHeartbeat) {
-      // It is at the prompt, in a folder of its own.
-      shellAt = null
-      isTurn = false
-      fixed = null
+      if (isResuming && isHeartbeat) {
+        // It is at the prompt, in a folder of its own.
+        shellAt = null
+        isTurn = false
+        fixed = null
 
-      try {
-        await tagAtStart($, true)
-      } catch (error) {
-        $.ui.log(
-          `session-nametag could not tag this session: ${error instanceof Error ? error.message : String(error)}`,
-        )
+        try {
+          await tagAtStart($, true)
+        } catch (error) {
+          $.ui.log(
+            `session-nametag could not tag this session: ${error instanceof Error ? error.message : String(error)}`,
+          )
+        }
       }
+
+      return result
+    } finally {
+      isResuming = false
     }
-
-    isResuming = false
-
-    return result
   })
 
   on('session.end', async ($, e, next) => {
+    const mine = ++ends
+
+    // First, so a store that fails or is slow does not lose it.
+    isResuming = e.reason === 'resume'
+
+    // Yours went with the session.
+    isColorTheirs = false
+    isColorGone = false
+
     const result = await next(e)
 
     if (me) {
@@ -1266,20 +1285,17 @@ export function register(on: On) {
       me = null
 
       if (e.reason === 'clear') {
-        await $.store.delete(`${LIVE_PREFIX}${before.id}`)
         $.clock.after(DEFER_MS, () => {
-          afterClear($, before).catch(() => undefined)
+          // Unless it was left again at once: then the session is another one.
+          if (mine === ends) {
+            afterClear($, before).catch(() => undefined)
+          }
         })
-      } else {
-        await retire($, before)
       }
+
+      // Kept after a /clear too: a /resume can go back to it.
+      await retire($, before)
     }
-
-    // Yours went with the session.
-    isColorTheirs = false
-    isColorGone = false
-
-    isResuming = e.reason === 'resume'
 
     return result
   })

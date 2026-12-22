@@ -37,7 +37,9 @@ function world(
     turns?: number
     repoRoot?: string
     root?: string
-    /** Files a test adds, by lower-case / path. */
+    /** What the engine says it runs on; absent, it does not say. On linux the fake disk tells case apart. */
+    system?: 'windows' | 'macos' | 'linux'
+    /** Files a test adds, by / path, lower-case unless on linux. */
     files?: Record<string, string>
   } = {},
 ): World {
@@ -57,6 +59,7 @@ function world(
   on('session.end', ($, e) => ({ sessionId: e.sessionId }) as never)
   on('command.register', ($, e) => ({ value: { command: e.name } }))
   on('session.id', () => ({ value: session.id }))
+  on('session.info', () => ({ value: { platform: opts.system } as never }))
   on('session.root', () => ({ value: root }))
   on('session.repo', () => ({ value: { root: session.repoRoot, remote: null, internal: false, name: null } }))
   on('session.cwd', () => ({ value: session.cwd }))
@@ -65,13 +68,12 @@ function world(
   on('session.usage', () => ({ value: { startedAt: START } as never }))
   // Two repositories exist on disk: hess-laundry and session-nametag.
   const tops = ['d:/python/hess-laundry', 'd:/python/session-nametag', '/home/luis/code/hess-laundry']
+  const fold = (path: string) => (opts.system === 'linux' ? path : path.replace(/\\/g, '/').toLowerCase())
   // The engine resolves a path it does not take for absolute: /home/... against
   // the drive when the tests run on Windows, and D:\... against the working
   // folder (/work/D:\...) when they run on Linux or macOS. Both prefixes go.
   const norm = (path: string) =>
-    path
-      .replace(/\\/g, '/')
-      .toLowerCase()
+    fold(path)
       .replace(/^\/.*\/(?=[a-z]:\/)/, '')
       .replace(/^[a-z]:(?=\/(home|etc)\/)/, '')
   const files = opts.files ?? {}
@@ -84,7 +86,7 @@ function world(
       return { value: files[path] ?? '' }
     }
 
-    if (path.endsWith('/.git/head')) {
+    if (path.toLowerCase().endsWith('/.git/head')) {
       return { value: `ref: refs/heads/${session.branch}\n` }
     }
 
@@ -429,6 +431,114 @@ describe('linux', () => {
     w.session.cwd = '/home/luis/notes'
     await w.clock.advance(5000)
     expect(last()).toBe('rename notes')
+  })
+})
+
+describe('folders whose names differ in case', () => {
+  const at = (root: string) => ({ cwd: root, surface: 'terminal', isInteractive: true }) as never
+  const live = (key: string, n = 1) => ({
+    [`${LIVE_PREFIX}sess-a`]: { id: 'sess-a', key, n, color: 'red', at: START, title: 'x', isManual: false },
+  })
+  const saved = (w: World) => w.store.get(CONFIG_KEY) as { offFolders: string[]; sigils: Record<string, string> }
+
+  test('linux: two projects, each its own #1', async ($, on) => {
+    const root = '/home/luis/Foo'
+    const w = world(on, { root, system: 'linux', stored: live('/home/luis/foo') })
+
+    await $.session.start(at(root))
+    await w.clock.advance(2000)
+
+    expect(w.store.get(`${LIVE_PREFIX}sess-b`)).toMatchObject({ key: root, n: 1 })
+  })
+
+  test('macos: one project, so the second session is #2', async ($, on) => {
+    const root = '/Users/luis/Foo'
+    const w = world(on, { root, system: 'macos', stored: live('/users/luis/foo') })
+
+    await $.session.start(at(root))
+    await w.clock.advance(2000)
+
+    expect(w.store.get(`${LIVE_PREFIX}sess-b`)).toMatchObject({ key: '/users/luis/foo', n: 2 })
+  })
+
+  test('windows: one project, whichever separator', async ($, on) => {
+    const root = 'D:/PYTHON/Hess-Laundry'
+    const w = world(on, { root, system: 'windows', stored: live(KEY) })
+
+    await $.session.start(at(root))
+    await w.clock.advance(2000)
+
+    expect(w.store.get(`${LIVE_PREFIX}sess-b`)).toMatchObject({ key: KEY, n: 2 })
+  })
+
+  test('linux: a worktree entry for foo does not vouch for Foo', async ($, on) => {
+    const main = '/home/luis/code/hess-laundry'
+    const files = (back: string) => ({
+      '/home/luis/Tree/.git': `gitdir: ${main}/.git/worktrees/t\n`,
+      [`${main}/.git/worktrees/t/gitdir`]: `${back}/.git\n`,
+      [`${main}/.git/worktrees/t/HEAD`]: 'ref: refs/heads/secret-branch\n',
+    })
+    const w = world(on, { root: '/home/luis/Tree', system: 'linux', files: files('/home/luis/tree') })
+
+    await $.session.start(at('/home/luis/Tree'))
+    await w.clock.advance(2000)
+
+    expect(w.ran[0]).toContain('rename [Opus 5.5] Tree @')
+  })
+
+  test('linux: a backslash in a name is not a folder above', async ($, on) => {
+    const root = '/home/luis/code/hess-laundry\\old'
+    const w = world(on, { root, repoRoot: '/elsewhere', system: 'linux' })
+
+    await $.session.start(at(root))
+    await w.clock.advance(2000)
+
+    expect(w.store.get(`${LIVE_PREFIX}sess-b`)).toMatchObject({ key: root })
+    expect(w.ran[0]).toContain('rename [Opus 5.5] hess-laundry\\old @')
+  })
+
+  test('linux: a folder switched off before is still off, and on here brings it back', async ($, on) => {
+    const root = '/home/luis/Foo'
+    const w = world(on, {
+      root,
+      system: 'linux',
+      stored: { [CONFIG_KEY]: { template: 'full', color: 'auto', isOn: true, offFolders: ['/home/luis/foo'] } },
+    })
+
+    await $.session.start(at(root))
+    await w.clock.advance(2000)
+    expect(w.ran).toEqual([])
+
+    await $.command.run({ command: 'nametag', args: 'on here', origin: TYPED } as never)
+    expect(saved(w).offFolders).toEqual([])
+    await $.command.run({ command: 'nametag', args: 'off here', origin: TYPED } as never)
+    expect(saved(w).offFolders).toEqual(['exact:/home/luis/Foo'])
+  })
+
+  test('linux: an emoji is set for the one folder', async ($, on) => {
+    const root = '/home/luis/foo'
+    const w = world(on, { root, system: 'linux' })
+
+    await $.session.start(at(root))
+    await w.clock.advance(2000)
+    await $.command.run({ command: 'nametag', args: 'sigil 🦀', origin: TYPED } as never)
+
+    expect(saved(w).sigils).toEqual({ 'exact:/home/luis/foo': '🦀' })
+  })
+
+  test('linux: an entry an older version wrote is carried over with its number', async ($, on) => {
+    const root = '/home/luis/Foo'
+    const w = world(on, {
+      root,
+      system: 'linux',
+      stored: {
+        [`${LIVE_PREFIX}sess-b`]: { id: 'sess-b', key: '/home/luis/foo', n: 3, color: 'pink', at: START, title: 'x' },
+      },
+    })
+
+    await $.session.start(at(root))
+
+    expect(w.store.get(`${LIVE_PREFIX}sess-b`)).toMatchObject({ key: root, n: 3, color: 'pink' })
   })
 })
 

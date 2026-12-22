@@ -120,10 +120,10 @@ describe('labels', () => {
   })
 
   test('paths', () => {
-    expect(baseName('D:\\Python\\hess-laundry')).toBe('hess-laundry')
-    expect(baseName('/home/luis/app/')).toBe('app')
-    expect(baseName('D:\\')).toBe('D:')
-    expect(folderKey('D:\\Python\\Hess-Laundry\\')).toBe('d:/python/hess-laundry')
+    expect(baseName('D:\\Python\\hess-laundry', 'windows')).toBe('hess-laundry')
+    expect(baseName('/home/luis/app/', 'linux')).toBe('app')
+    expect(baseName('D:\\', 'windows')).toBe('D:')
+    expect(folderKey('D:\\Python\\Hess-Laundry\\', 'windows')).toBe('d:/python/hess-laundry')
   })
 })
 

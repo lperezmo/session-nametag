@@ -3,7 +3,7 @@
  * codename, sigil and today's count. Nothing here takes `$`.
  */
 
-import { clean, hash, MAX_PATH, own } from './tag'
+import { clean, folderKey, hash, isAbsolute, MAX_PATH, oldKey, ownFor, slashed, type System } from './tag'
 
 /**
  * Cuts text to a length on a word boundary, with an ellipsis when it was cut.
@@ -49,11 +49,12 @@ export function branchFromHead(head: string): string {
  *
  * @param text the `.git` file's text
  * @param dir the folder holding the `.git` file
+ * @param system the system it is on
  */
-export function gitDirFromFile(text: string, dir: string): string {
+export function gitDirFromFile(text: string, dir: string, system: System): string {
   const match = /^gitdir:[ \t]*(.+)$/m.exec(text.slice(0, MAX_PATH * 2))
 
-  return gitPath(match?.[1] ?? '', dir)
+  return gitPath(match?.[1] ?? '', dir, system)
 }
 
 /**
@@ -61,9 +62,10 @@ export function gitDirFromFile(text: string, dir: string): string {
  * spellings of one place compare equal.
  *
  * @param path an absolute path
+ * @param system the system it is on
  */
-export function foldPath(path: string): string {
-  const parts = path.replace(/\\/g, '/').split('/')
+export function foldPath(path: string, system: System): string {
+  const parts = slashed(path, system).split('/')
   const out: string[] = []
 
   for (const part of parts.slice(1)) {
@@ -78,14 +80,15 @@ export function foldPath(path: string): string {
 }
 
 /**
- * Whether two spellings name the same place: either separator, any case,
- * `.` and `..` folded.
+ * Whether two spellings name the same place by the system's own rules, `.` and
+ * `..` folded.
  *
  * @param a a path
  * @param b another
+ * @param system the system both are on
  */
-export function isSamePath(a: string, b: string): boolean {
-  return foldPath(a).toLowerCase() === foldPath(b).toLowerCase()
+export function isSamePath(a: string, b: string, system: System): boolean {
+  return folderKey(foldPath(a, system), system) === folderKey(foldPath(b, system), system)
 }
 
 /**
@@ -94,15 +97,16 @@ export function isSamePath(a: string, b: string): boolean {
  *
  * @param target the path as the file gives it
  * @param gitDir the git folder, which a relative path starts from
+ * @param system the system it is on
  */
-function pathBack(target: string, gitDir: string): string {
+function pathBack(target: string, gitDir: string, system: System): string {
   const path = target.trim()
 
   if (!path || path.length > MAX_PATH || clean(path) !== path) {
     return ''
   }
 
-  return foldPath(/^([a-z]:)?[\\/]/i.test(path) ? path : `${gitDir}/${path}`)
+  return foldPath(isAbsolute(path, system) ? path : `${gitDir}/${path}`, system)
 }
 
 /**
@@ -112,9 +116,10 @@ function pathBack(target: string, gitDir: string): string {
  *
  * @param text the `gitdir` file's text
  * @param gitDir the folder holding it
+ * @param system the system it is on
  */
-export function backReference(text: string, gitDir: string): string {
-  return pathBack(text.slice(0, MAX_PATH * 2).split(/\r?\n/)[0] ?? '', gitDir)
+export function backReference(text: string, gitDir: string, system: System): string {
+  return pathBack(text.slice(0, MAX_PATH * 2).split(/\r?\n/)[0] ?? '', gitDir, system)
 }
 
 /**
@@ -125,8 +130,9 @@ export function backReference(text: string, gitDir: string): string {
  *
  * @param config the config file's text
  * @param gitDir the git folder holding it
+ * @param system the system it is on
  */
-export function workTreeFromConfig(config: string, gitDir: string): string {
+export function workTreeFromConfig(config: string, gitDir: string, system: System): string {
   let isCore = false
 
   for (const raw of config.split(/\r?\n/)) {
@@ -138,8 +144,10 @@ export function workTreeFromConfig(config: string, gitDir: string): string {
       const match = /^worktree\s*=\s*(.+)$/i.exec(line)
 
       if (match) {
-        // Git quotes a path that needs it.
-        return pathBack((match[1] ?? '').trim().replace(/^"(.*)"$/, '$1'), gitDir)
+        // Git quotes a path that needs it, and doubles a backslash in one.
+        const path = (match[1] ?? '').trim().replace(/^"(.*)"$/, '$1')
+
+        return pathBack(system === 'windows' ? path : path.replace(/\\([\\"])/g, '$1'), gitDir, system)
       }
     }
   }
@@ -186,8 +194,9 @@ export function shareOf(path: string): string {
  *
  * @param target the path as the file gives it
  * @param base the folder a relative path starts from
+ * @param system the system it is on
  */
-export function gitPath(target: string, base: string): string {
+export function gitPath(target: string, base: string, system: System): string {
   const path = target.trim()
 
   if (!path || path.length > MAX_PATH || clean(path) !== path) {
@@ -200,7 +209,7 @@ export function gitPath(target: string, base: string): string {
     return ''
   }
 
-  return /^([a-z]:)?[\\/]/i.test(path) ? path : base + '/' + path
+  return isAbsolute(path, system) ? path : base + '/' + path
 }
 
 /**
@@ -440,7 +449,7 @@ export const SIGILS = [
  * @param chosen emoji the person set per folder key
  */
 export function sigilFor(folder: string, chosen: Readonly<Record<string, string>> = {}): string {
-  return own(chosen, folder) ?? SIGILS[hash('sigil:' + folder) % SIGILS.length] ?? '📦'
+  return ownFor(chosen, folder) ?? SIGILS[hash('sigil:' + oldKey(folder)) % SIGILS.length] ?? '📦'
 }
 
 /**

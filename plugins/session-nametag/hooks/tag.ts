@@ -314,29 +314,6 @@ export function modelLabel(id: string): string {
 }
 
 /**
- * The last segment of a path, either separator: `D:\Python\foo` reads
- * `foo`, a drive root `D:\` reads `D:`.
- *
- * @param path an absolute path
- */
-export function baseName(path: string): string {
-  const parts = path.split(/[\\/]+/).filter(Boolean)
-
-  return parts[parts.length - 1] ?? path
-}
-
-/**
- * The key two sessions share when they run on the same project: the folder's
- * path, lowercased with one separator style, since Windows paths are
- * case-insensitive.
- *
- * @param path the repository root or working directory
- */
-export function folderKey(path: string): string {
-  return path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-}
-
-/**
  * The tokens a template uses, so only those values are worked out (each git
  * call costs a little on every turn).
  *
@@ -354,15 +331,214 @@ export function usedTokens(template: string): Set<Token> {
   return used
 }
 
+/** How paths compare on the machine: see `folderKey`. */
+export type System = 'windows' | 'macos' | 'linux'
+
 /**
- * Whether a folder is the other one or inside it, either separator, any case.
+ * The system whose path rules hold, from the platform the engine names (WSL is
+ * Linux). Where it names none, the folder's own spelling tells Windows apart:
+ * only there does a full path start with a drive or a backslash.
+ *
+ * @param platform the engine's word for the system, if it gave one
+ * @param folder a full path on this machine
+ */
+export function systemFrom(platform: string | undefined, folder: string): System {
+  if (platform === 'windows' || platform === 'macos') {
+    return platform
+  }
+
+  if (platform === 'linux' || platform === 'wsl') {
+    return 'linux'
+  }
+
+  return /^([a-z]:|\\)/i.test(folder) ? 'windows' : 'linux'
+}
+
+/**
+ * A path with `/` between its folders. Only Windows also separates with a
+ * backslash; elsewhere a backslash is a letter of a folder's name.
+ *
+ * @param path the path
+ * @param system the system it is on
+ */
+export function slashed(path: string, system: System): string {
+  return system === 'windows' ? path.replace(/\\/g, '/') : path
+}
+
+/**
+ * Whether a path is a full one, not relative to some folder.
+ *
+ * @param path the path
+ * @param system the system it is on
+ */
+export function isAbsolute(path: string, system: System): boolean {
+  return system === 'windows' ? /^([a-z]:)?[\\/]/i.test(path) : path.startsWith('/')
+}
+
+/**
+ * A path without the separators at its end.
+ *
+ * @param path the path
+ * @param system the system it is on
+ */
+export function trimEnd(path: string, system: System): string {
+  return path.replace(system === 'windows' ? /[\\/]+$/ : /\/+$/, '')
+}
+
+/**
+ * The folder holding a folder; the path itself when there is none above.
+ *
+ * @param path the folder, with no separator at its end
+ * @param system the system it is on
+ */
+export function parentOf(path: string, system: System): string {
+  return path.replace(system === 'windows' ? /[\\/][^\\/]*$/ : /\/[^/]*$/, '')
+}
+
+/**
+ * The last segment of a path: `D:\Python\foo` reads `foo` on Windows.
+ *
+ * @param path an absolute path
+ * @param system the system it is on
+ */
+export function baseName(path: string, system: System): string {
+  const parts = slashed(path, system).split('/').filter(Boolean)
+
+  return parts[parts.length - 1] ?? path
+}
+
+/**
+ * The key two sessions share when they run on the same project: the folder's
+ * path, spelled one way. Linux tells `Foo` from `foo`, so there the case
+ * stays. Windows does not, and neither does a Mac's disk unless it was
+ * formatted to, so there it is lowercased.
+ *
+ * @param path the repository root or working directory
+ * @param system the system it is on
+ */
+export function folderKey(path: string, system: System): string {
+  const key = trimEnd(slashed(path, system), system)
+
+  return system === 'linux' ? key : key.toLowerCase()
+}
+
+/**
+ * The key a folder had when every system's paths were lowercased and their
+ * backslashes turned: what older settings are saved under, and what a
+ * folder's hash is still taken from, so it keeps the look it had.
+ *
+ * @param key the folder key
+ */
+export function oldKey(key: string): string {
+  return key.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+/** Marks a setting saved under a folder's exact key, apart from an older one. */
+const EXACT = 'exact:'
+
+/**
+ * What a folder's settings are saved under. On Windows the key is what it
+ * always was; elsewhere it is marked, or a new setting for `foo` would read
+ * as an older one and hold for `Foo` too.
+ *
+ * @param key the folder key
+ * @param system the system it is on
+ */
+export function savedKey(key: string, system: System): string {
+  return system === 'windows' ? key : EXACT + key
+}
+
+/**
+ * Every spelling a folder's settings may be saved under, its own first.
+ *
+ * @param key the folder key
+ */
+export function savedKeys(key: string): string[] {
+  return [EXACT + key, oldKey(key)]
+}
+
+/**
+ * What a map of settings holds for a folder: its own, else an older one.
+ *
+ * @param map the settings per saved key
+ * @param key the folder key
+ */
+export function ownFor<T>(map: Readonly<Record<string, T>>, key: string): T | undefined {
+  for (const saved of savedKeys(key)) {
+    const value = own(map, saved)
+
+    if (value !== undefined) {
+      return value
+    }
+  }
+
+  return undefined
+}
+
+/**
+ * A map of settings with a folder's own set, or taken out along with the older
+ * one it would fall back to.
+ *
+ * @param map the settings per saved key
+ * @param key the folder key
+ * @param value the setting, or null to take it out
+ * @param system the system the folder is on
+ */
+export function withFor<T>(
+  map: Readonly<Record<string, T>>,
+  key: string,
+  value: T | null,
+  system: System,
+): Record<string, T> {
+  const out = { ...map }
+
+  if (value !== null) {
+    out[savedKey(key, system)] = value
+  } else {
+    for (const saved of savedKeys(key)) {
+      delete out[saved]
+    }
+  }
+
+  return out
+}
+
+/**
+ * Whether a folder is on the list of those switched off.
+ *
+ * @param offFolders the list, by saved key
+ * @param key the folder key
+ */
+export function isOffFor(offFolders: readonly string[], key: string): boolean {
+  return savedKeys(key).some((saved) => offFolders.includes(saved))
+}
+
+/**
+ * The list of folders switched off, with one put on it or taken off.
+ *
+ * @param offFolders the list, by saved key
+ * @param key the folder key
+ * @param isOn whether the folder is switched on
+ * @param system the system the folder is on
+ */
+export function withPower(offFolders: readonly string[], key: string, isOn: boolean, system: System): string[] {
+  if (isOn) {
+    return offFolders.filter((saved) => !savedKeys(key).includes(saved))
+  }
+
+  return isOffFor(offFolders, key) ? [...offFolders] : [...offFolders, savedKey(key, system)]
+}
+
+/**
+ * Whether a folder is the other one or inside it.
  *
  * @param child the folder that may be inside
  * @param parent the folder that may hold it
+ * @param system the system both are on
  */
-export function isWithin(child: string, parent: string): boolean {
-  const c = folderKey(child)
-  const p = folderKey(parent)
+export function isWithin(child: string, parent: string, system: System): boolean {
+  const c = folderKey(child, system)
+  const p = folderKey(parent, system)
 
   return c === p || c.startsWith(`${p}/`)
 }
@@ -536,7 +712,7 @@ export function hash(text: string): number {
  * @param taken colors other live sessions hold
  */
 export function pickColor(key: string, taken: readonly string[]): ColorName {
-  const start = hash(key) % COLORS.length
+  const start = hash(oldKey(key)) % COLORS.length
 
   for (let i = 0; i < COLORS.length; i++) {
     const color = COLORS[(start + i) % COLORS.length]

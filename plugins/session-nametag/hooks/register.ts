@@ -37,25 +37,33 @@ import {
   isAlive,
   isColor,
   isCount,
+  isOffFor,
   isPreset,
   isWithin,
   LIVE_PREFIX,
   MAX_SAVED,
   modelLabel,
   mustYield,
+  oldKey,
   own,
+  parentOf,
   parseArgs,
   PRESET_ORDER,
   render,
   resolveTemplate,
   SEEN_PREFIX,
   SEEN_TTL_MS,
+  systemFrom,
+  trimEnd,
   USAGE,
   type Config,
   type LiveEntry,
+  type System,
   type TagValues,
   type Token,
   usedTokens,
+  withFor,
+  withPower,
 } from './tag'
 import {
   backReference,
@@ -111,6 +119,30 @@ let isTurn = false
 
 /** The host and the start time never change mid-session, so they are read once. */
 let fixed: { host: string; startedAt: number } | null = null
+
+/** Which system's path rules hold here; it never changes, so it is read once. */
+let system: System | null = null
+
+/**
+ * The system this session's paths are on.
+ *
+ * @param $ the engine interface
+ */
+async function systemOf($: EngineInterface): Promise<System> {
+  if (system === null) {
+    let platform: string | undefined
+
+    try {
+      platform = (await $.session.info()).platform
+    } catch {
+      // An engine that does not say: the folder's spelling decides.
+    }
+
+    system = systemFrom(platform, await $.session.root())
+  }
+
+  return system
+}
 
 async function readConfig($: EngineInterface): Promise<Config> {
   return asConfig(await $.store.get(CONFIG_KEY))
@@ -231,7 +263,7 @@ async function landing($: EngineInterface, path: string): Promise<string> {
  * @param b another
  */
 async function isSamePlace($: EngineInterface, a: string, b: string): Promise<boolean> {
-  if (isSamePath(a, b)) {
+  if (isSamePath(a, b, await systemOf($))) {
     return true
   }
 
@@ -257,13 +289,14 @@ async function isSamePlace($: EngineInterface, a: string, b: string): Promise<bo
  * @param dir the folder holding the `.git` file
  */
 async function claimsBack($: EngineInterface, gitDir: string, dir: string): Promise<boolean> {
-  const back = backReference(await readText($, gitDir + '/gitdir', SMALL_FILE), gitDir)
+  const system = await systemOf($)
+  const back = backReference(await readText($, gitDir + '/gitdir', SMALL_FILE), gitDir, system)
 
   if (back && (await isSamePlace($, back, dir + '/.git'))) {
     return true
   }
 
-  const tree = workTreeFromConfig(await readText($, gitDir + '/config', CONFIG_FILE), gitDir)
+  const tree = workTreeFromConfig(await readText($, gitDir + '/config', CONFIG_FILE), gitDir, system)
 
   return tree !== '' && (await isSamePlace($, tree, dir))
 }
@@ -276,7 +309,8 @@ async function claimsBack($: EngineInterface, gitDir: string, dir: string): Prom
  * @param folder the folder
  */
 async function findRepo($: EngineInterface, folder: string): Promise<Repo | null> {
-  let dir = folder.replace(/[\\/]+$/, '')
+  const system = await systemOf($)
+  let dir = trimEnd(folder, system)
 
   while (dir) {
     const dotGit = dir + '/.git'
@@ -289,14 +323,14 @@ async function findRepo($: EngineInterface, folder: string): Promise<Repo | null
         return { top: dir, gitDir: dotGit }
       }
 
-      const gitDir = gitDirFromFile(text, dir)
+      const gitDir = gitDirFromFile(text, dir, system)
 
       // A `.git` file only claims a git folder. The branch and the remote are
       // read from it once that folder names this one back.
       return { top: dir, gitDir: gitDir && (await claimsBack($, gitDir, dir)) ? gitDir : '' }
     }
 
-    const up = dir.replace(/[\\/][^\\/]*$/, '')
+    const up = parentOf(dir, system)
 
     if (up === dir) {
       break
@@ -328,7 +362,7 @@ async function readBranch($: EngineInterface, repo: Repo): Promise<string> {
 async function readOrigin($: EngineInterface, repo: Repo): Promise<string> {
   const common = (await readText($, repo.gitDir + '/commondir', SMALL_FILE)).trim()
   // A commondir that should not be followed leaves the remote out.
-  const shared = common ? gitPath(common, repo.gitDir) : repo.gitDir
+  const shared = common ? gitPath(common, repo.gitDir, await systemOf($)) : repo.gitDir
 
   return shared ? originFromConfig(await readText($, shared + '/config', CONFIG_FILE)) : ''
 }
@@ -356,9 +390,10 @@ async function values(
   const wants = (...tokens: Token[]) => isAll || tokens.some((t) => used.has(t))
   const root = at ?? me?.root ?? (await $.session.root())
   const repo = await $.session.repo()
+  const system = await systemOf($)
   // The repository follows the shell's current folder, which moves when a
   // tool cds somewhere; only one that holds the session's own folder counts.
-  const isShellRepo = repo !== null && isWithin(root, repo.root)
+  const isShellRepo = repo !== null && isWithin(root, repo.root, system)
   // The session's own repository, from its files.
   const found = await findRepo($, root)
   const project = isShellRepo && repo ? repo.root : (found?.top ?? root)
@@ -367,21 +402,21 @@ async function values(
     fixed = { host: await hostName($), startedAt: (await $.session.usage()).startedAt }
   }
 
-  const key = folderKey(project)
+  const key = folderKey(project, system)
   const branch = found?.gitDir && wants('branch') ? await readBranch($, found) : ''
   let remote = ''
 
   if (found?.gitDir && wants('remote')) {
     // The engine's remote is for the shell's repository; trust it only when that is this one.
-    const url = repo && folderKey(repo.root) === key && repo.remote ? repo.remote : await readOrigin($, found)
+    const url = repo && folderKey(repo.root, system) === key && repo.remote ? repo.remote : await readOrigin($, found)
 
     remote = url ? remoteSlug(url) : ''
   }
 
   const v: TagValues = {
     model: modelLabel(await $.session.model()),
-    folder: baseName(project),
-    dir: baseName(root),
+    folder: baseName(project, system),
+    dir: baseName(root, system),
     branch,
     remote,
     n,
@@ -398,6 +433,28 @@ async function values(
 }
 
 /**
+ * This session's entry with its folder's key as it is written now, when an
+ * older version of the mod wrote it: the folder did not change, so neither
+ * should the number or the color.
+ *
+ * @param $ the engine interface
+ * @param entry the entry the store held
+ */
+async function withNewKey($: EngineInterface, entry: LiveEntry): Promise<LiveEntry> {
+  const { key } = await values($, entry.n, entry.root)
+
+  if (entry.key === key || entry.key !== oldKey(key)) {
+    return entry
+  }
+
+  const renewed = { ...entry, key }
+
+  await save($, renewed)
+
+  return renewed
+}
+
+/**
  * Whether the mod should leave this session alone: switched off, off for the
  * folder, or off through NAMETAG_OFF (a project's settings `env` or the shell).
  *
@@ -408,7 +465,9 @@ async function values(
 async function isOff($: EngineInterface, config: Config, key: string): Promise<boolean> {
   const env = (await $.env.get('NAMETAG_OFF')) ?? ''
 
-  return !config.isOn || config.offFolders.includes(key) || (env !== '' && env !== '0' && env.toLowerCase() !== 'false')
+  return (
+    !config.isOn || isOffFor(config.offFolders, key) || (env !== '' && env !== '0' && env.toLowerCase() !== 'false')
+  )
 }
 
 /**
@@ -774,6 +833,7 @@ async function status($: EngineInterface): Promise<string> {
   const config = await readConfig($)
   const id = await $.session.id()
   const live = await others($, id)
+  const system = await systemOf($)
   const template = isPreset(config.template)
     ? `preset "${config.template}"`
     : own(config.saved, config.template) !== undefined
@@ -790,7 +850,7 @@ async function status($: EngineInterface): Promise<string> {
     lines.push('Other live sessions:')
 
     for (const o of live) {
-      lines.push(`  ${o.title ?? clean(baseName(o.key), 80)}${o.color ? ` (${o.color})` : ''}`)
+      lines.push(`  ${o.title ?? clean(baseName(o.key, system), 80)}${o.color ? ` (${o.color})` : ''}`)
     }
   }
 
@@ -839,6 +899,7 @@ export function register(on: On) {
 
     if (existing) {
       me = existing
+      me = await withNewKey($, existing).catch(() => existing)
 
       return result
     }
@@ -1006,13 +1067,7 @@ export function register(on: On) {
       case 'sigil': {
         const config = await readConfig($)
         const { key } = await values($, me?.n ?? 1)
-        const sigils = { ...config.sigils }
-
-        if (parsed.emoji) {
-          sigils[key] = parsed.emoji
-        } else {
-          delete sigils[key]
-        }
+        const sigils = withFor(config.sigils, key, parsed.emoji, await systemOf($))
 
         await $.store.set(CONFIG_KEY, { ...config, sigils })
         await refresh($)
@@ -1074,9 +1129,7 @@ export function register(on: On) {
 
         if (parsed.isHere) {
           const { key } = await values($, 1)
-          const offFolders = parsed.isOn
-            ? config.offFolders.filter((k) => k !== key)
-            : [...new Set([...config.offFolders, key])]
+          const offFolders = withPower(config.offFolders, key, parsed.isOn, await systemOf($))
 
           await $.store.set(CONFIG_KEY, { ...config, offFolders })
 

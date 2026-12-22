@@ -433,25 +433,38 @@ async function values(
 }
 
 /**
- * This session's entry with its folder's key as it is written now, when an
- * older version of the mod wrote it: the folder did not change, so neither
- * should the number or the color.
+ * Rewrites this session's folder key as it is written now, when an older
+ * version of the mod wrote the entry: the folder did not change, so neither
+ * should the number or the color. Only a number another session took under
+ * the new key meanwhile is given up. The entry is changed as it stands once
+ * the key is known: a /rename or the session's end may have come meanwhile.
  *
  * @param $ the engine interface
- * @param entry the entry the store held
  */
-async function withNewKey($: EngineInterface, entry: LiveEntry): Promise<LiveEntry> {
-  const { key } = await values($, entry.n, entry.root)
-
-  if (entry.key === key || entry.key !== oldKey(key)) {
-    return entry
+async function renewKey($: EngineInterface) {
+  if (!me) {
+    return
   }
 
-  const renewed = { ...entry, key }
+  const { id, key: before, n, root } = me
+  const folder = root ?? (await $.session.root())
+  // The shell may stand in another repository, so the folder's own is tried too.
+  const own = (await findRepo($, folder))?.top ?? folder
+  const keys = [(await values($, n, folder)).key, folderKey(own, await systemOf($))]
+  const key = keys.find((k) => oldKey(k) === before)
 
-  await save($, renewed)
+  if (key === undefined || key === before) {
+    return
+  }
 
-  return renewed
+  const live = await others($, id)
+
+  if (me?.id === id && me.key === before) {
+    const isTaken = live.some((o) => o.key === key && o.n === n)
+
+    me = { ...me, key, n: isTaken ? assign(key, live, 'off').n : n }
+    await save($, me)
+  }
 }
 
 /**
@@ -899,7 +912,7 @@ export function register(on: On) {
 
     if (existing) {
       me = existing
-      me = await withNewKey($, existing).catch(() => existing)
+      await renewKey($).catch(() => undefined)
 
       return result
     }

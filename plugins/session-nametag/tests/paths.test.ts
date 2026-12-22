@@ -1,6 +1,6 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 
-import { backReference, isSamePath, sigilFor, workTreeFromConfig } from '../hooks/extras'
+import { backReference, gitDirFromFile, gitPath, isSamePath, sigilFor, workTreeFromConfig } from '../hooks/extras'
 import {
   baseName,
   folderKey,
@@ -58,13 +58,21 @@ describe('paths per system', () => {
     expect(isWithin('D:\\a\\b', 'D:/a', 'windows')).toBe(true)
   })
 
+  test('off windows a git path that starts with a drive or a backslash is relative', () => {
+    expect(gitDirFromFile('gitdir: D:/x/.git\n', '/home/u/y', 'linux')).toBe('/home/u/y/D:/x/.git')
+    expect(gitPath('\\x', '/g', 'linux')).toBe('/g/\\x')
+    expect(backReference('D:/x/.git\n', '/g', 'linux')).toBe('/g/D:/x/.git')
+  })
+
   test('a backslash in a git config is doubled', () => {
     expect(workTreeFromConfig('[core]\n\tworktree = ../../../a\\\\b\n', '/x/.git/modules/s', 'linux')).toBe('/x/a\\b')
     expect(workTreeFromConfig('[core]\n\tworktree = "D:\\\\x\\\\b"\n', 'D:/g', 'windows')).toBe('D:/x/b')
   })
 
   test('a folder keeps the emoji it had, and the one set for it', () => {
-    expect(sigilFor('/x/Foo')).toBe(sigilFor('/x/foo'))
+    // What versions that lowercased every path picked.
+    expect(sigilFor('/x/Foo')).toBe('🎲')
+    expect(sigilFor('/x/Foo\\Bar')).toBe('📦')
     expect(sigilFor('/x/Foo', { '/x/foo': '🦀' })).toBe('🦀')
     expect(sigilFor('/x/Foo', { '/x/foo': '🦀', 'exact:/x/Foo': '🐙' })).toBe('🐙')
   })
@@ -82,13 +90,17 @@ describe('paths per system', () => {
     expect(ownFor(withFor(old, '/x/foo', 'new', 'linux'), '/x/Foo')).toBe('old')
     // Taken out, nothing older shows through.
     expect(withFor(withFor(old, '/x/Foo', 'new', 'linux'), '/x/Foo', null, 'linux')).toEqual({})
+    // A Mac's name with a backslash is no longer read as two folders.
+    expect(ownFor(withFor({}, '/x/a/b', 'new', 'macos'), '/x/a\\b')).toBe(undefined)
     // Windows saves as it always did.
     expect(withFor({}, 'd:/x', 'new', 'windows')).toEqual({ 'd:/x': 'new' })
   })
 
   test('a folder switched off under the old key stays off, and comes back on', () => {
     expect(isOffFor(['/x/foo'], '/x/Foo')).toBe(true)
-    expect(withPower(['/x/foo'], '/x/Foo', false, 'linux')).toEqual(['/x/foo'])
+    // Said for Foo itself, so it stays off when foo comes back on.
+    expect(withPower(['/x/foo'], '/x/Foo', false, 'linux')).toEqual(['/x/foo', 'exact:/x/Foo'])
+    expect(withPower(['/x/foo', 'exact:/x/Foo'], '/x/foo', true, 'linux')).toEqual(['exact:/x/Foo'])
     expect(withPower(['/x/foo', '/y'], '/x/Foo', true, 'linux')).toEqual(['/y'])
     expect(isOffFor(withPower([], '/x/foo', false, 'linux'), '/x/Foo')).toBe(false)
     expect(isOffFor(withPower([], '/x/foo', false, 'linux'), '/x/foo')).toBe(true)
@@ -96,6 +108,9 @@ describe('paths per system', () => {
   })
 
   test('a folder keeps the color it had', () => {
-    expect(pickColor('/home/luis/Foo', [])).toBe(pickColor('/home/luis/foo', []))
+    // What versions that lowercased every path picked.
+    expect(pickColor(folderKey('/home/luis/Foo', 'linux'), [])).toBe('pink')
+    expect(pickColor(folderKey('/home/luis/Foo\\Bar', 'linux'), [])).toBe('purple')
+    expect(pickColor(folderKey('D:\\Python\\Foo', 'windows'), [])).toBe('orange')
   })
 })

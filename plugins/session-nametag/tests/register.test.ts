@@ -37,6 +37,8 @@ function world(
     turns?: number
     repoRoot?: string
     root?: string
+    /** Runs before the repository is answered: a test holds the engine there. */
+    onRepo?: () => Promise<void>
     /** What the engine says it runs on; absent, it does not say. On linux the fake disk tells case apart. */
     system?: 'windows' | 'macos' | 'linux'
     /** Files a test adds, by / path, lower-case unless on linux. */
@@ -61,7 +63,11 @@ function world(
   on('session.id', () => ({ value: session.id }))
   on('session.info', () => ({ value: { platform: opts.system } as never }))
   on('session.root', () => ({ value: root }))
-  on('session.repo', () => ({ value: { root: session.repoRoot, remote: null, internal: false, name: null } }))
+  on('session.repo', async () => {
+    await opts.onRepo?.()
+
+    return { value: { root: session.repoRoot, remote: null, internal: false, name: null } }
+  })
   on('session.cwd', () => ({ value: session.cwd }))
   on('session.model', () => ({ value: session.model }))
   on('session.turns', () => ({ value: session.turns }))
@@ -462,7 +468,7 @@ describe('folders whose names differ in case', () => {
   })
 
   test('windows: one project, whichever separator', async ($, on) => {
-    const root = 'D:/PYTHON/Hess-Laundry'
+    const root = 'D:\\PYTHON\\Hess-Laundry'
     const w = world(on, { root, system: 'windows', stored: live(KEY) })
 
     await $.session.start(at(root))
@@ -524,6 +530,75 @@ describe('folders whose names differ in case', () => {
     await $.command.run({ command: 'nametag', args: 'sigil 🦀', origin: TYPED } as never)
 
     expect(saved(w).sigils).toEqual({ 'exact:/home/luis/foo': '🦀' })
+  })
+
+  test('linux: a name that ends in a backslash is read whole', async ($, on) => {
+    const root = '/home/luis/code/hess-laundry\\'
+    const w = world(on, { root, repoRoot: '/elsewhere', system: 'linux' })
+
+    await $.session.start(at(root))
+    await w.clock.advance(2000)
+
+    expect(w.store.get(`${LIVE_PREFIX}sess-b`)).toMatchObject({ key: root })
+  })
+
+  test('linux: an older entry gives up a number taken under the new key', async ($, on) => {
+    const root = '/home/luis/Foo'
+    const w = world(on, {
+      root,
+      system: 'linux',
+      stored: {
+        ...live(root),
+        [`${LIVE_PREFIX}sess-b`]: { id: 'sess-b', key: '/home/luis/foo', n: 1, color: 'pink', at: START, title: 'x' },
+      },
+    })
+
+    await $.session.start(at(root))
+
+    expect(w.store.get(`${LIVE_PREFIX}sess-b`)).toMatchObject({ key: root, n: 2 })
+  })
+
+  test("linux: an entry with another folder's key is left as it is", async ($, on) => {
+    const root = '/home/luis/Foo'
+    const w = world(on, {
+      root,
+      system: 'linux',
+      stored: {
+        [`${LIVE_PREFIX}sess-b`]: { id: 'sess-b', key: '/home/luis/bar', n: 1, color: 'pink', at: START, title: 'x' },
+      },
+    })
+
+    await $.session.start(at(root))
+
+    expect(w.store.get(`${LIVE_PREFIX}sess-b`)).toMatchObject({ key: '/home/luis/bar' })
+  })
+
+  test('linux: a /rename typed while an older entry is carried over stays yours', async ($, on) => {
+    const root = '/home/luis/Foo'
+    let arrived = () => {}
+    let release = () => {}
+    const isAsked = new Promise<void>((resolve) => (arrived = resolve))
+    const isFree = new Promise<void>((resolve) => (release = resolve))
+    const w = world(on, {
+      root,
+      system: 'linux',
+      onRepo: () => {
+        arrived()
+
+        return isFree
+      },
+      stored: {
+        [`${LIVE_PREFIX}sess-b`]: { id: 'sess-b', key: '/home/luis/foo', n: 1, color: 'pink', at: START, title: 'x' },
+      },
+    })
+    const starting = $.session.start(at(root))
+
+    await isAsked
+    await $.command.run({ command: 'rename', args: 'mine', origin: TYPED } as never)
+    release()
+    await starting
+
+    expect(w.store.get(`${LIVE_PREFIX}sess-b`)).toMatchObject({ key: root, isManual: true })
   })
 
   test('linux: an entry an older version wrote is carried over with its number', async ($, on) => {

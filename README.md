@@ -141,7 +141,7 @@ data anywhere; everything below stays local.
   folder cannot show another repository's branch or remote as its own. A
   repository made with `git init --separate-git-dir` has no such record and
   shows no branch until you set `core.worktree` in it.
-- **How it tells folders apart:** on Linux by their exact path, so `Foo` and
+- **How it tells folders apart:** on Linux (WSL too) by their exact path, so `Foo` and
   `foo` are two projects. On Windows and macOS upper and lower case are the
   same. Settings saved by older versions, which ignored case everywhere, are
   still found.

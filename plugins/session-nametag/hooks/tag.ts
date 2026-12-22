@@ -436,6 +436,9 @@ export function oldKey(key: string): string {
 /** Marks a setting saved under a folder's exact key, apart from an older one. */
 const EXACT = 'exact:'
 
+/** Longest saved key kept: a path's length, and the mark. */
+const MAX_SAVED_KEY = MAX_PATH + EXACT.length
+
 /**
  * What a folder's settings are saved under. On Windows the key is what it
  * always was; elsewhere it is marked, or a new setting for `foo` would read
@@ -526,7 +529,7 @@ export function withPower(offFolders: readonly string[], key: string, isOn: bool
     return offFolders.filter((saved) => !savedKeys(key).includes(saved))
   }
 
-  return isOffFor(offFolders, key) ? [...offFolders] : [...offFolders, savedKey(key, system)]
+  return [...new Set([...offFolders, savedKey(key, system)])]
 }
 
 /**
@@ -829,7 +832,7 @@ export function asConfig(raw: unknown): Config {
     color: o.color === 'off' || isColor(o.color) ? o.color : DEFAULT_CONFIG.color,
     isOn: typeof o.isOn === 'boolean' ? o.isOn : DEFAULT_CONFIG.isOn,
     offFolders: Array.isArray(o.offFolders)
-      ? o.offFolders.filter((x): x is string => typeof x === 'string' && x.length <= MAX_PATH)
+      ? o.offFolders.filter((x): x is string => typeof x === 'string' && x.length <= MAX_SAVED_KEY)
       : [],
     saved: asSaved(o.saved),
     sigils: asStrings(o.sigils),

@@ -138,6 +138,9 @@ async function start($: Engine, w: World) {
   await w.clock.advance(2000)
 }
 
+const entry = (w: World, id = 'sess-b') =>
+  w.store.get(`${LIVE_PREFIX}${id}`) as { key: string; n: number; color: string | null; title: string | null }
+
 describe('session start', () => {
   test('a fresh session is renamed from the full preset and given its folder color', async ($, on) => {
     const w = world(on)
@@ -717,6 +720,122 @@ describe('after the start', () => {
     await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
     await w.clock.advance(5000)
     expect(last()).toBe('rename hess-laundry/fix/backfill')
+  })
+
+  test('an agent that starts while you are at the prompt does not stop a !cd from being followed', async ($, on) => {
+    const w = world(on)
+
+    await start($, w)
+    await w.clock.advance(3000)
+    await $.turn.start({ text: '', turnId: 'a1', agentId: 'agent-1' } as never)
+    w.session.cwd = 'D:\\Python\\session-nametag'
+    await w.clock.advance(5000)
+    expect(entry(w).key).toBe('d:/python/session-nametag')
+
+    // Nor does its end end a turn of the session's own.
+    await $.turn.start({ text: '', turnId: 't1' } as never)
+    await $.turn.complete({ answer: '', turnId: 'a1', agentId: 'agent-1', reason: 'answer' } as never)
+    w.session.cwd = ROOT
+    await w.clock.advance(5000)
+    expect(entry(w).key).toBe('d:/python/session-nametag')
+  })
+
+  test('a color you set stays through a preset, a template and a !cd, until force', async ($, on) => {
+    const w = world(on)
+    const colors = () => w.ran.filter((r) => r.startsWith('color ')).slice(1)
+
+    await start($, w)
+    await w.clock.advance(3000)
+    await $.command.run({ command: 'color', args: 'red', origin: TYPED } as never)
+    expect(colors()).toEqual(['color red'])
+
+    for (const args of ['compact', 'template {folder}']) {
+      await $.command.run({ command: 'nametag', args, origin: TYPED } as never)
+      await w.clock.advance(1000)
+    }
+
+    w.session.cwd = 'D:\\Python\\session-nametag'
+    await w.clock.advance(5000)
+    expect(entry(w)).toMatchObject({ key: 'd:/python/session-nametag', title: 'session-nametag', color: null })
+    expect(colors()).toEqual(['color red'])
+
+    await $.command.run({ command: 'nametag', args: 'force', origin: TYPED } as never)
+    await w.clock.advance(1000)
+    expect(colors().length).toBe(2)
+    expect(entry(w).color).not.toBe(null)
+  })
+
+  test('a color you set before the mod tagged the session stays through a preset', async ($, on) => {
+    const w = world(on, { env: { NAMETAG_OFF: '1' } })
+
+    await start($, w)
+    await $.command.run({ command: 'color', args: 'red', origin: TYPED } as never)
+    await $.command.run({ command: 'nametag', args: 'compact', origin: TYPED } as never)
+    await w.clock.advance(1000)
+
+    expect(w.ran.filter((r) => r.startsWith('color '))).toEqual(['color red'])
+    expect(entry(w).color).toBe(null)
+  })
+
+  test('a session that had moved to another project resumes with a number there', async ($, on) => {
+    const root = 'D:\\Python\\session-nametag'
+    const live = (id: string, key: string) => ({
+      [`${LIVE_PREFIX}${id}`]: { id, key, n: 1, color: 'red', at: START, title: 'x' },
+    })
+    const w = world(on, {
+      turns: 4,
+      stored: {
+        [CONFIG_KEY]: { template: '{folder}{ #nth}', color: 'auto', isOn: true, offFolders: [KEY] },
+        [`${SEEN_PREFIX}sess-b`]: { id: 'sess-b', n: 1, color: 'pink', title: 'session-nametag', at: START, root },
+        ...live('sess-a', 'd:/python/session-nametag'),
+      },
+    })
+
+    await start($, w)
+
+    // The folder it started in is switched off; the one it is in is not.
+    expect(entry(w)).toMatchObject({ key: 'd:/python/session-nametag', n: 2, title: 'session-nametag #2' })
+    expect(w.ran).toEqual(['rename session-nametag #2', 'color pink'])
+  })
+
+  test('a /resume takes up the session it goes to', async ($, on) => {
+    const w = world(on, {
+      stored: {
+        [CONFIG_KEY]: { template: '{folder}{/branch}', color: 'auto', isOn: true, offFolders: [] },
+        [`${SEEN_PREFIX}sess-old`]: { id: 'sess-old', n: 1, color: 'pink', title: 'hess-laundry/main', at: START },
+      },
+    })
+
+    await start($, w)
+    await $.session.end({ sessionId: 'sess-b', reason: 'resume' } as never)
+    // The new id can take a while.
+    await w.clock.advance(1000)
+    w.session.id = 'sess-old'
+    w.session.turns = 4
+    await w.clock.advance(3000)
+
+    expect(entry(w, 'sess-old')).toMatchObject({ key: KEY, n: 1, color: 'pink' })
+    expect(w.store.has(`${LIVE_PREFIX}sess-b`)).toBe(false)
+    expect(w.ran.slice(2)).toEqual(['rename hess-laundry/fix/backfill', 'color pink'])
+
+    // And it is kept current from there.
+    w.session.branch = 'main'
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+    await w.clock.advance(1000)
+    expect(w.ran.pop()).toBe('rename hess-laundry/main')
+  })
+
+  test('a /resume to a session the mod never tagged leaves its name and color', async ($, on) => {
+    const w = world(on)
+
+    await start($, w)
+    await $.session.end({ sessionId: 'sess-b', reason: 'resume' } as never)
+    // Its turns are not counted yet: it is an earlier session all the same.
+    w.session.id = 'sess-new'
+    await w.clock.advance(3000)
+
+    expect(entry(w, 'sess-new')).toMatchObject({ key: KEY, color: null, isManual: true })
+    expect(w.ran.length).toBe(2)
   })
 
   test('a branch switch renames after the turn, and only then', async ($, on) => {

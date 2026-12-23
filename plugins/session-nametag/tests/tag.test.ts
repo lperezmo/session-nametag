@@ -29,7 +29,7 @@ tier('user')
 const START = new Date(2026, 9, 7, 9, 5).getTime()
 
 const V: TagValues = {
-  model: 'Opus 5.5',
+  model: 'Opus 5.6',
   folder: 'hess-laundry',
   dir: 'hess-laundry',
   branch: 'fix/backfill',
@@ -48,19 +48,19 @@ describe('render', () => {
     expect(render(PRESETS.compact, V)).toBe('hess-laundry #2')
     expect(render(PRESETS.branch, V)).toBe('hess-laundry/fix/backfill #2')
     expect(render(PRESETS.host, V)).toBe('hess-laundry/fix/backfill #2 @ LUIS-DESKTOP')
-    expect(render(PRESETS.model, V)).toBe('[Opus 5.5] hess-laundry/fix/backfill #2 @ LUIS-DESKTOP')
-    expect(render(PRESETS.timed, V)).toBe('[Opus 5.5] hess-laundry/fix/backfill #2 @ LUIS-DESKTOP Wed 9:05 am')
+    expect(render(PRESETS.model, V)).toBe('[Opus 5.6] hess-laundry/fix/backfill #2 @ LUIS-DESKTOP')
+    expect(render(PRESETS.timed, V)).toBe('[Opus 5.6] hess-laundry/fix/backfill #2 @ LUIS-DESKTOP Wed 9:05 am')
     expect(render(PRESETS.full, V)).toBe(
-      '[Opus 5.5] hess-laundry/fix/backfill #2 @ LUIS-DESKTOP Wed Oct 7th, 2026 9:05 am',
+      '[Opus 5.6] hess-laundry/fix/backfill #2 @ LUIS-DESKTOP Wed Oct 7th, 2026 9:05 am',
     )
   })
 
   test('a group with an empty token disappears', () => {
     expect(render(PRESETS.full, { ...V, n: 1, branch: '' })).toBe(
-      '[Opus 5.5] hess-laundry @ LUIS-DESKTOP Wed Oct 7th, 2026 9:05 am',
+      '[Opus 5.6] hess-laundry @ LUIS-DESKTOP Wed Oct 7th, 2026 9:05 am',
     )
     expect(render(PRESETS.full, { ...V, topic: 'fix the backfill script' })).toBe(
-      '[Opus 5.5] hess-laundry/fix/backfill #2 · fix the backfill script @ LUIS-DESKTOP Wed Oct 7th, 2026 9:05 am',
+      '[Opus 5.6] hess-laundry/fix/backfill #2 · fix the backfill script @ LUIS-DESKTOP Wed Oct 7th, 2026 9:05 am',
     )
   })
 
@@ -84,6 +84,7 @@ describe('render', () => {
 
 describe('labels', () => {
   test('model ids read as people say them', () => {
+    expect(modelLabel('claude-opus-5-6')).toBe('Opus 5.6')
     expect(modelLabel('claude-opus-5-5')).toBe('Opus 5.5')
     expect(modelLabel('claude-sonnet-4-5-20250929[1m]')).toBe('Sonnet 4.5')
     expect(modelLabel('claude-fable-5-1')).toBe('Fable 5.1')

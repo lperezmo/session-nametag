@@ -186,7 +186,7 @@ export type Token = (typeof TOKENS)[number]
 
 /** What each token is, for /nametag help and the typeahead. */
 export const TOKEN_HELP: Record<Token, string> = {
-  model: 'model and version, e.g. Opus 5.5',
+  model: 'model and version, e.g. Opus 5.6',
   family: 'model without the version, e.g. Opus',
   folder: 'the repository (worktrees and subfolders share it)',
   dir: 'the folder the session started in',
@@ -286,7 +286,7 @@ export function updatedLabel(startedAt: number, updatedAt: number): string {
 }
 
 /**
- * A model id as a person says it: `claude-opus-5-5` reads `Opus 5.5`,
+ * A model id as a person says it: `claude-opus-5-6` reads `Opus 5.6`,
  * `claude-sonnet-4-5-20250929[1m]` reads `Sonnet 4.5`. Unknown ids pass
  * through with only the `claude-` prefix and bracket suffix removed.
  *
